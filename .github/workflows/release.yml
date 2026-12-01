@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要重新构建和发布的已有应用标签（例如 v1.1.2）'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -12,11 +18,15 @@ jobs:
   build-windows:
     name: Build Windows EXE
     runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v5
         with:
+          # 手动补跑时从已有标签构建。自动发布使用触发事件对应的提交。
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
           # 发布说明需要读取完整 tag 历史，用当前 tag 对比上一个 tag 生成本次变更。
           fetch-depth: 0
 
@@ -36,6 +46,11 @@ jobs:
         id: release_notes
         shell: pwsh
         run: |
+          # 补跑前确认标签和源码版本一致，避免把安装包上传到错误的版本。
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $version = (Get-Content -Raw -Encoding utf8 ./package.json | ConvertFrom-Json).version
+            if ($env:RELEASE_TAG -cne "v$version") { throw '发布标签必须与 package.json 版本一致' }
+          }
           # 发布说明只统计当前 tag 相对上一个可达 tag 的提交；解析规则见 scripts/generate-release-notes.ps1
           # 与 AGENTS.md「发版规范」，发版提交会读取正文条目，避免更新弹窗显示“本次暂无”。
           $body = & ./scripts/generate-release-notes.ps1 -Ref HEAD
@@ -52,18 +67,20 @@ jobs:
           # 公钥随正式客户端编译，私钥只注入后面的签名步骤。
           MYTERMINAL_UPDATE_PUBLIC_KEY: ${{ vars.MYTERMINAL_UPDATE_PUBLIC_KEY }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: MyTerminal ${{ github.ref_name }}
+          tagName: ${{ env.RELEASE_TAG }}
+          releaseName: MyTerminal ${{ env.RELEASE_TAG }}
+          # 已存在的标签决定发布版本。使用默认分支作为创建参数，避免旧提交 SHA 触发额外的权限检查。
+          releaseCommitish: ${{ github.event.repository.default_branch }}
           releaseBody: ${{ steps.release_notes.outputs.body }}
           releaseDraft: false
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           # NSIS 下载偶发校验失败时重试构建，每次仍由 Tauri 校验下载内容。
           retryAttempts: '2'
           # 使用 action.yml 支持的资产命名参数，让 Release 附件名称稳定可识别。
           assetNamePattern: MyTerminal_[version]_[platform]_[arch][setup][ext]
 
       - name: Sign published Windows update package
-        if: ${{ !contains(github.ref_name, '-') }}
+        if: ${{ !contains(env.RELEASE_TAG, '-') }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -79,12 +96,12 @@ jobs:
           $asset = "MyTerminal_${version}_windows_x64-setup.exe"
           $directory = Join-Path $env:RUNNER_TEMP 'signed-update'
           # 对 Release 上实际供客户端下载的同名文件签名，避免构建路径与附件名不同。
-          gh release download $env:GITHUB_REF_NAME --pattern $asset --dir $directory
+          gh release download $env:RELEASE_TAG --pattern $asset --dir $directory
           if ($LASTEXITCODE -ne 0) { throw '无法读取已发布的 Windows 安装包' }
           $path = Join-Path $directory $asset
           node scripts/sign-update-asset.mjs $path
           if ($LASTEXITCODE -ne 0) { throw 'Windows 安装包签名失败' }
-          gh release upload $env:GITHUB_REF_NAME "$path.sig" --clobber
+          gh release upload $env:RELEASE_TAG "$path.sig" --clobber
           if ($LASTEXITCODE -ne 0) { throw '无法上传 Windows 更新签名' }
 
   sync-cnb:
@@ -92,5 +109,5 @@ jobs:
     needs: build-windows
     uses: ./.github/workflows/cnb-release.yml
     with:
-      tag: ${{ github.ref_name }}
+      tag: ${{ inputs.tag || github.ref_name }}
     secrets: inherit
