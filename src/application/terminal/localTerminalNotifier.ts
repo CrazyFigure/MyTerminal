@@ -6,6 +6,7 @@ import { backend } from '../../backend';
 import {
   LOCAL_TERMINAL_OUTPUT_SETTLE_DELAY_MS,
   LOCAL_TERMINAL_SIGNAL_SETTLE_DELAY_MS,
+  LOCAL_TERMINAL_VIEWPORT_SAMPLE_INTERVAL_MS,
   LocalTerminalNotificationStateMachine,
   type LocalTerminalNotificationDecision,
   type LocalTerminalNotificationKind,
@@ -25,6 +26,7 @@ type SessionRuntimeTracker = {
   machine: LocalTerminalNotificationStateMachine;
   quickTimer: number | null;
   settleTimer: number | null;
+  lastViewportSampleAt: number;
 };
 
 type AlertListener = (sessionId: string, kind: LocalTerminalNotificationKind) => void;
@@ -70,6 +72,7 @@ const getOrCreateTracker = (session: TerminalSession): SessionRuntimeTracker => 
       }),
       quickTimer: null,
       settleTimer: null,
+      lastViewportSampleAt: 0,
     };
     trackers.set(session.id, tracker);
   } else {
@@ -93,9 +96,13 @@ const clearTrackerTimers = (tracker: SessionRuntimeTracker) => {
   }
 };
 
-const formatTargetLabel = (session: TerminalSession, settings: AppSettings): string => {
+const formatTargetLabel = (session: TerminalSession, settings: AppSettings, reportedApp?: string): string => {
   const fallback = translate(settings.uiLanguage, 'localTerminalTitle');
   const shortTab = formatLocalTerminalTabLabel(session, fallback);
+  // 在 PowerShell/Bash 中启动 AI CLI 时，状态报告中的程序名比预设 Shell 名更能定位任务。
+  if (reportedApp) {
+    return shortTab.toLowerCase().includes(reportedApp.toLowerCase()) ? shortTab : `${reportedApp} · ${shortTab}`;
+  }
   const rawCommand = (session.localCommand ?? '').trim();
   if (!rawCommand || rawCommand.startsWith('shell:')) {
     return shortTab;
@@ -157,11 +164,13 @@ const dispatchNotification = (
     alertListener?.(session.id, decision.kind);
   }
 
-  const target = formatTargetLabel(session, ctx.settings);
+  const target = formatTargetLabel(session, ctx.settings, decision.app);
   const titleKey =
     decision.kind === 'needs_input'
       ? 'localTerminalNotificationNeedsInputTitle'
-      : 'localTerminalNotificationCompletedTitle';
+      : decision.kind === 'failed'
+        ? 'localTerminalNotificationFailedTitle'
+        : 'localTerminalNotificationCompletedTitle';
   const fallbackBodyKey =
     decision.kind === 'needs_input'
       ? 'localTerminalNotificationNeedsInputBody'
@@ -269,12 +278,18 @@ export const recordLocalTerminalResize = (sessionId: string) => {
 export const handleLocalTerminalOutputChunk = (
   session: TerminalSession | undefined,
   content: string,
+  replyToTerminal: (data: string) => void,
 ) => {
   if (!session || session.kind !== 'local' || !content) {
     return;
   }
   const tracker = getOrCreateTracker(session);
   const outcome = tracker.machine.processOutputChunk(content, Date.now());
+
+  // OSC 7501 探测必须在正文交给 xterm 之前应答，保证程序紧接着发送的 DA1 回包排在后面。
+  if (outcome.protocolReplies.length) {
+    replyToTerminal(outcome.protocolReplies.join(''));
+  }
 
   for (const decision of outcome.immediateNotifications) {
     clearTrackerTimers(tracker);
@@ -293,6 +308,12 @@ export const notifyLocalTerminalViewportUpdated = (sessionId: string) => {
   const tracker = trackers.get(sessionId);
   if (!tracker) {
     return;
+  }
+  const reader = viewportReaders.get(sessionId);
+  const now = Date.now();
+  if (reader && now - tracker.lastViewportSampleAt >= LOCAL_TERMINAL_VIEWPORT_SAMPLE_INTERVAL_MS) {
+    tracker.lastViewportSampleAt = now;
+    tracker.machine.observeViewport(reader, now);
   }
   // 若定时器仍在等待输出落定，顺延到 xterm 写入完成之后，确保视口行数据已是最新帧。
   if (tracker.settleTimer !== null) {

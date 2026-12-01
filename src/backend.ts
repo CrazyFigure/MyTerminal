@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 
+import type { LocalTerminalNotificationKind } from './domain/terminal/localTerminalNotifications';
 import type {
   AgentBridgeRequest,
   AgentBridgeStatus,
@@ -133,10 +134,10 @@ export const backend = {
     approveLabel: string;
     rejectLabel: string;
   }) => call<boolean>('show_agent_bridge_notification', { request }, true),
-  // 本地终端任务完成或等待用户输入时发送系统提醒，点击通知后会聚焦窗口并回传对应会话 ID。
+  // 本地终端任务完成、失败或等待输入时发送系统提醒，点击后聚焦窗口并回传对应会话 ID。
   showLocalTerminalNotification: (request: {
     sessionId: string;
-    kind: 'completed' | 'needs_input';
+    kind: LocalTerminalNotificationKind;
     title: string;
     body: string;
     onlyWhenBackground: boolean;

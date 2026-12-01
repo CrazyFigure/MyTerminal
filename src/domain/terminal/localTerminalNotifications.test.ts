@@ -276,3 +276,101 @@ test('LocalTerminalNotificationStateMachine: 覆盖标题完成、长命令兜�
     },
   ]);
 });
+
+test('OSC 7501: 分片查询保留结束符，只接受主任务与有效 UTF-8 消息', () => {
+  const first = scanLocalTerminalSignals('\x1b]75');
+  const rest = scanLocalTerminalSignals('01;?\x1b\\\x1b]7501;?\x07', first.state);
+  assert.deepEqual(rest.signals, [
+    { type: 'program_status_query', reply: '\x1b]7501;?\x1b\\' },
+    { type: 'program_status_query', reply: '\x1b]7501;?\x07' },
+  ]);
+
+  const encoded = Buffer.from('是否继续？', 'utf8').toString('base64');
+  const report = scanLocalTerminalSignals(
+    `\x1b]7501;state=done:id=worker/1\x07` +
+    `\x1b]7501;state=done:msg=G1s=\x07` +
+    `\x1b]7501;state=blocked:app=claude:kind=permission:msg=${encoded}\x07`,
+  );
+  assert.deepEqual(report.signals, [
+    { type: 'program_status', status: 'blocked', app: 'claude', title: undefined, body: '是否继续？' },
+  ]);
+});
+
+test('程序状态区分启动、审批、完成、失败和中断，并与旧通知信号去重', () => {
+  const tracker = new LocalTerminalNotificationStateMachine({
+    sessionId: 'local-program', sessionTitle: 'PowerShell', localCommand: '', createdAtMs: 0,
+  });
+  const report = (status: string, at: number, suffix = '') => tracker.processOutputChunk(
+    `\x1b]7501;state=${status}:app=codex\x1b\\${suffix}`, at,
+  ).immediateNotifications.map(({ kind }) => kind);
+
+  assert.deepEqual(report('working', 3000), []);
+  assert.deepEqual(report('idle', 5000), []);
+  assert.deepEqual(report('working', 6000), []);
+  assert.deepEqual(report('blocked', 6500, '\x1b]9;Codex action required\x07'), ['needs_input']);
+  assert.deepEqual(report('blocked', 9000), []);
+  assert.deepEqual(report('working', 9200), []);
+  assert.deepEqual(report('done', 9400, '\x1b]777;notify;Codex;Complete\x07'), ['completed']);
+  assert.deepEqual(report('done', 9600), []);
+  assert.deepEqual(report('working', 10_000), []);
+  assert.deepEqual(report('error', 10_500), ['failed']);
+
+  report('working', 12_000);
+  tracker.recordUserInput('\x1b', 12_500);
+  assert.deepEqual(report('done', 13_000), []);
+  report('idle', 13_500);
+  report('working', 14_000);
+  assert.deepEqual(report('done', 14_500), ['completed']);
+
+  // 某些程序退出时不报告 clear。回到 Shell 后仍应识别下一条命令的结束标记。
+  tracker.evaluateViewport(['PS C:\\repo> '], 'settle', 17_000);
+  tracker.recordUserInput('test\r', 19_000);
+  tracker.processOutputChunk('\x1b]633;C\x07', 19_000);
+  const shellResult = tracker.processOutputChunk('\x1b]633;D;1\x07', 22_500);
+  assert.equal(shellResult.immediateNotifications[0]?.kind, 'failed');
+});
+
+test('旧版交互式 CLI 在连续重绘期间记录运行态，停顿时仍须看到输入框才提醒', () => {
+  const tracker = new LocalTerminalNotificationStateMachine({
+    sessionId: 'local-tui', sessionTitle: 'PowerShell', localCommand: '', createdAtMs: 0,
+  });
+  tracker.recordUserInput('verify\r', 5000);
+  tracker.processOutputChunk('frame', 5200);
+  tracker.observeViewport(() => ['⠋ Thinking (1s · esc to cancel)', '│ > Enter a prompt'], 5200);
+  tracker.processOutputChunk('frame', 6800);
+  assert.equal(tracker.evaluateViewport(['Waiting for the network'], 'settle', 8500), null);
+
+  tracker.processOutputChunk('last frame', 9100);
+  const done = tracker.evaluateViewport([
+    'Working examples are available.',
+    '╭────────────────────────╮',
+    '│ > Enter a prompt        │',
+    '╰────────────────────────╯',
+  ], 'settle', 10_800);
+  assert.equal(done?.kind, 'completed');
+  assert.equal(tracker.evaluateViewport(['│ > Enter a prompt'], 'settle', 12_000), null);
+});
+
+test('OpenCode 以已提交任务从 working 回到 idle 为完成，启动和 Esc 中断保持安静', () => {
+  const tracker = new LocalTerminalNotificationStateMachine({
+    sessionId: 'local-opencode', sessionTitle: 'OpenCode', localCommand: 'opencode', createdAtMs: 0,
+  });
+  const report = (status: string, at: number) => tracker.processOutputChunk(
+    `\x1b]7501;state=${status}:app=opencode\x07`, at,
+  ).immediateNotifications.map(({ kind }) => kind);
+
+  assert.deepEqual(report('working', 3000), []);
+  assert.deepEqual(report('idle', 4800), []);
+  tracker.recordUserInput('verify\r', 6000);
+  assert.deepEqual(report('working', 6100), []);
+  assert.deepEqual(report('blocked', 7400), ['needs_input']);
+  tracker.recordUserInput('1', 7600);
+  assert.deepEqual(report('working', 7700), []);
+  assert.deepEqual(report('idle', 8600), ['completed']);
+  assert.deepEqual(report('idle', 8800), []);
+
+  tracker.recordUserInput('verify again\r', 10_000);
+  report('working', 10_200);
+  tracker.recordUserInput('\x1b', 12_000);
+  assert.deepEqual(report('idle', 12_100), []);
+});

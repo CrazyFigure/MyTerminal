@@ -53,7 +53,6 @@ export const createTerminalOutputActions = (
       )
       .map((result) => result.value);
     const chunks = outputs.flat();
-    chunks.forEach(emitTerminalOutput);
 
     // 远端 Shell 通过后端元数据回传 cwd/status：cwd 同步文件管理，status 只更新标签图标。
     const cwdBySession = new Map<string, string>();
@@ -72,7 +71,9 @@ export const createTerminalOutputActions = (
       const session = sessionById.get(chunk.sessionId);
       // 远端 Shell 的标题多为 PS1 自带的 user@host:cwd，只对本地终端解析标题与完成提醒。
       if (session?.kind === "local" && chunk.content) {
-        handleLocalTerminalOutputChunk(session, chunk.content);
+        handleLocalTerminalOutputChunk(session, chunk.content, (data) => {
+          void get().sendTerminalProtocolReply(chunk.sessionId, data);
+        });
         const scan = scanTerminalTitle(
           chunk.content,
           pendingTitleBySession.get(chunk.sessionId),
@@ -96,6 +97,7 @@ export const createTerminalOutputActions = (
           }
         });
       }
+      emitTerminalOutput(chunk);
     });
     // 已关闭会话不再产生输出，顺手回收其未闭合的标题缓冲。
     for (const sessionId of pendingTitleBySession.keys()) {

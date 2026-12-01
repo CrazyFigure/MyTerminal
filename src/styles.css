@@ -2214,7 +2214,7 @@ select:disabled {
   box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.16);
 }
 
-/* 后台本地终端完成任务或等待用户输入时的轻量未读提醒点，切回标签后立即消失。 */
+/* 后台本地终端完成、失败或等待用户输入时的轻量未读提醒点，切回标签后立即消失。 */
 .session-tab-alert-dot {
   width: 6px;
   height: 6px;
@@ -2231,6 +2231,11 @@ select:disabled {
 .session-tab-alert-dot.is-needs_input {
   background: #d97706;
   box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.22);
+}
+
+.session-tab-alert-dot.is-failed {
+  background: #dc2626;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.16);
 }
 
 .toolbar-icon-only {

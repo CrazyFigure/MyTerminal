@@ -2,12 +2,16 @@
 
 import { normalizeTerminalSessionTopic } from './terminalTitle';
 
-export type LocalTerminalNotificationKind = 'completed' | 'needs_input';
+export type LocalTerminalNotificationKind = 'completed' | 'needs_input' | 'failed';
+
+type ProgramStatus = 'idle' | 'working' | 'blocked' | 'done' | 'error' | 'clear';
 
 export type LocalTerminalSignal =
   | { type: 'bell' }
   | { type: 'title'; title: string }
   | { type: 'osc_notify'; source: 'osc9' | 'osc777' | 'osc99'; title?: string; body: string }
+  | { type: 'program_status_query'; reply: string }
+  | { type: 'program_status'; status: ProgramStatus; app?: string; title?: string; body?: string }
   | { type: 'osc133_prompt' }
   | { type: 'osc133_start' }
   | { type: 'osc133_end'; exitCode?: number }
@@ -36,14 +40,16 @@ export type LocalTerminalViewportAssessment = {
   needsInputPrompt: boolean;
   isAtIdlePrompt: boolean;
   isFreshTuiWelcome: boolean;
+  isShellPrompt?: boolean;
   summary?: string;
 };
 
 export type LocalTerminalNotificationDecision = {
   kind: LocalTerminalNotificationKind;
+  app?: string;
   title?: string;
   body: string;
-  source: 'osc' | 'bell' | 'title' | 'osc133' | 'viewport';
+  source: 'osc' | 'program_status' | 'bell' | 'title' | 'osc133' | 'viewport';
 };
 
 export type LocalTerminalTrackerConfig = {
@@ -60,9 +66,12 @@ const RESIZE_REDRAW_SUPPRESS_MS = 1200;
 const GENERIC_MIN_WORK_DURATION_MS = 3000;
 const AGENT_MIN_WORK_DURATION_MS = 1200;
 const NOTIFICATION_COOLDOWN_MS = 4500;
+// 显式状态已经按轮次去重，只限制异常频繁的同类提醒。
+const PROGRAM_STATUS_NOTICE_INTERVAL_MS = 500;
 
 export const LOCAL_TERMINAL_OUTPUT_SETTLE_DELAY_MS = 1600;
 export const LOCAL_TERMINAL_SIGNAL_SETTLE_DELAY_MS = 350;
+export const LOCAL_TERMINAL_VIEWPORT_SAMPLE_INTERVAL_MS = 250;
 
 // 盲文点阵旋转帧（排除 U+2800 空白盲文），Claude/OpenCode/Codex 常用于标题动画。
 const BRAILLE_SPINNER_PATTERN = /[\u2801-\u28FF]/;
@@ -85,9 +94,11 @@ const SHELL_DEFAULT_TITLES = new Set([
 const INPUT_OR_APPROVAL_TEXT_PATTERN =
   /action required|approval|permission|confirm(?:ation)?|question|waiting\s+for\s+(?:input|approval|user)|needs?\s+(?:your\s+)?(?:attention|input|approval)|select\s+an\s+option|确认|授权|批准|询问|等待输入|需要输入/i;
 
-const ACTIVE_INTERRUPT_PATTERN = /\b(?:esc|ctrl\s*\+\s*c)\s+to\s+interrupt\b/i;
+const ACTIVE_INTERRUPT_PATTERN = /\b(?:esc|ctrl\s*\+\s*c)\s+(?:to\s+)?interrupt\b/i;
 const ACTIVE_STATUS_SPINNER_PATTERN =
-  /^(?:[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⠂⠄⠁⠈⠐⠠•·✻✽✶✢✦⏳🔄]\s*)?(?:thinking|working|running|searching|reading|writing|editing|analyzing|planning|generating|processing|evaluating)\b.*(?:\(\s*\d+[smh]|\.{3}|…|$)/i;
+  /^(?:[\u2801-\u28ff•·●✻✽✶✢✦⏳]\s*)?(?:thinking|working|running|searching|reading|writing|editing|analyzing|planning|generating|processing|evaluating)\b.*(?:\(\s*\d+\s*[smh]|\.{3}\s*$|…\s*$)/i;
+// 多种工具在输入框仍可编辑时显示忙碌状态，如 Gemini/Qwen 的计时与取消提示。
+const ACTIVE_CANCEL_TIMER_PATTERN = /\b(?:esc to cancel|ctrl\s*\+\s*c to cancel)\b.*\b\d+\s*[smh]\b|\b\d+\s*[smh]\b.*\b(?:esc to cancel|ctrl\s*\+\s*c to cancel)\b/i;
 const ACTIVE_TOKEN_PROGRESS_PATTERN = /\b\d+[smh]\s*·\s*[↓↑]\s*[\d.]+k?\s*tokens\b/i;
 
 const INTERACTIVE_APPROVAL_PATTERNS: readonly RegExp[] = [
@@ -98,6 +109,7 @@ const INTERACTIVE_APPROVAL_PATTERNS: readonly RegExp[] = [
   /\bno,\s*and\s+tell\s+(?:claude|codex|me)\s+what\s+to\s+do\b/i,
   /\byes,\s*proceed\b/i,
   /\byes,\s*and\s+don'?t\s+ask\s+again\b/i,
+  /\b(?:allow|approve)\s+(?:this command|this action|tool execution)\?/i,
   /\bpress enter to confirm\b/i,
   /\benter to select\b.*\besc to cancel\b/i,
   /\baction required\b/i,
@@ -106,7 +118,8 @@ const INTERACTIVE_APPROVAL_PATTERNS: readonly RegExp[] = [
 ];
 
 const GENERIC_CONFIRM_PROMPT_PATTERNS: readonly RegExp[] = [
-  /\[(?:y\/n|yes\/no)\]/i,
+  /\[(?:y\/n|yes\/no)\]\s*[:：]?$/i,
+  /(?:\bpassword\b|\bpassphrase\b|密码|口令)[^:：]*[:：]\s*$/i,
   /\((?:y\/n|yes\/no)\)\s*:?\s*$/i,
   /\b(?:press enter to continue|press any key to continue|enter your choice|proceed\?|continue\?|confirm\?)\s*$/i,
   /\bare you sure\b[^?\n]*\?\s*$/i,
@@ -118,7 +131,8 @@ const AI_TUI_FOOTER_HINTS: readonly RegExp[] = [
   /\bshift\s*\+\s*tab\s+to\s+cycle\b/i,
   /\bcontext\s+left\b/i,
   /\btype\s+your\s+message\b/i,
-  /\bask\s+anything\b/i,
+  /\bask\s+(?:anything|codex\b.*)|\benter\s+a\s+prompt\b/i,
+  /\b(?:tab\s+(?:(?:to|switch)\s+)?agents?|ctrl\+p\s+commands?)\b/i,
   /\bfor\s+help\b/i,
   /\baccept\s+edits\s+on\b/i,
 ];
@@ -128,7 +142,13 @@ const SHELL_PROMPT_PATTERNS: readonly RegExp[] = [
   /^[A-Za-z]:\\[^>]*>\s*$/,
   /^(?:\([^)]+\)\s*)?[^\s@]+@[^\s:]+:.*[$#%]\s*$/,
   /^(?:~|\/[\w./-]*)\s*[$#%❯➜]\s*$/,
+  /^[$#%]\s*$/,
 ];
+
+// 终端会用光标前的内容复核带有行内预测建议的 Shell 提示符。
+export const isLocalTerminalShellPrompt = (line: string): boolean => {
+  return SHELL_PROMPT_PATTERNS.some((pattern) => pattern.test(line.trim()));
+};
 
 const FRESH_TUI_WELCOME_PATTERNS: readonly RegExp[] = [
   /\bwelcome to claude code\b/i,
@@ -136,7 +156,56 @@ const FRESH_TUI_WELCOME_PATTERNS: readonly RegExp[] = [
   /\btips for getting started\b/i,
 ];
 
-const BORDER_ONLY_LINE_PATTERN = /^[\s─━═\-|+╭╮╯╰┌┐└┘├┤┬┴┼]+$/;
+const BORDER_ONLY_LINE_PATTERN = /^[\s\u2500-\u257f\-|+]+$/;
+const TUI_INPUT_LINE_PATTERN = /^[│┃║]?\s*[❯›>](?:\s|$)/;
+
+// 状态消息是外部程序提供的 base64 文本，限制长度并拒绝转义字符，避免把控制序列带入通知。
+const decodeProgramStatusText = (encoded: string, maxBytes: number): string => {
+  if (encoded.length > Math.ceil(maxBytes / 3) * 4) {
+    throw new RangeError('OSC 7501');
+  }
+  const binary = atob(encoded);
+  const decoded = new TextDecoder('utf-8', { fatal: true }).decode(
+    Uint8Array.from(binary, (ch) => ch.charCodeAt(0)),
+  );
+  if (binary.length > maxBytes || /[\u0000-\u001f\u007f-\u009f]/.test(decoded)) {
+    throw new RangeError('OSC 7501');
+  }
+  return decoded.replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '').trim();
+};
+
+const parseProgramStatus = (payload: string): LocalTerminalSignal | undefined => {
+  const fields = new Map<string, string>();
+  for (const pair of payload.split(':')) {
+    const match = /^([a-z]{1,16})=([\w.,+/=-]+)$/.exec(pair);
+    if (match) {
+      fields.set(match[1], match[2]);
+    }
+  }
+  // 单个标签关注会话主任务，子任务的进度与完成状态不覆盖主任务。
+  if (fields.has('id')) {
+    return undefined;
+  }
+  const status = fields.get('state');
+  if (status !== 'idle' && status !== 'working' && status !== 'blocked'
+    && status !== 'done' && status !== 'error' && status !== 'clear') {
+    return undefined;
+  }
+  try {
+    const title = decodeProgramStatusText(fields.get('title') ?? '', 192);
+    const body = decodeProgramStatusText(fields.get('msg') ?? '', 2048);
+    const app = fields.get('app') ?? '';
+    return {
+      type: 'program_status', status,
+      app: /^[\w.+-]{1,32}$/.test(app) ? app : undefined,
+      title: title || undefined,
+      body: body || undefined,
+    };
+  } catch {
+    // 畸形元数据使整条报告无效，保留会话此前的状态。
+    return undefined;
+  }
+};
 
 const decodeBase64Utf8 = (input: string): string => {
   try {
@@ -250,6 +319,7 @@ export const scanLocalTerminalSignals = (
         break;
       }
 
+      const nextCursor = end + (end === oscSt ? 2 : 1);
       const payload = text.slice(bodyStart, end);
       if (payload.startsWith('0;') || payload.startsWith('2;')) {
         signals.push({ type: 'title', title: payload.slice(2) });
@@ -282,7 +352,16 @@ export const scanLocalTerminalSignals = (
         if (parsed.signal) {
           signals.push(parsed.signal);
         }
-      } else if (payload.startsWith('133;')) {
+      } else if (payload.startsWith('7501;') && nextCursor - cursor <= MAX_PENDING_SIGNAL_LENGTH) {
+        if (payload === '7501;?') {
+          signals.push({ type: 'program_status_query', reply: text.slice(cursor, nextCursor) });
+        } else {
+          const report = parseProgramStatus(payload.slice(5));
+          if (report) {
+            signals.push(report);
+          }
+        }
+      } else if (payload.startsWith('133;') || payload.startsWith('633;')) {
         const kind = payload.slice(4);
         if (kind === 'A' || kind.startsWith('A;')) {
           signals.push({ type: 'osc133_prompt' });
@@ -298,7 +377,7 @@ export const scanLocalTerminalSignals = (
         }
       }
 
-      cursor = end + (end === oscSt ? 2 : 1);
+      cursor = nextCursor;
       continue;
     }
 
@@ -400,7 +479,7 @@ const isTuiPromptOrFooterLine = (line: string): boolean => {
   if (!trimmed || BORDER_ONLY_LINE_PATTERN.test(trimmed)) {
     return true;
   }
-  if (/^[❯›>]\s*(?:\S.*)?$/.test(trimmed)) {
+  if (TUI_INPUT_LINE_PATTERN.test(trimmed)) {
     return true;
   }
   return AI_TUI_FOOTER_HINTS.some((pattern) => pattern.test(trimmed));
@@ -426,12 +505,12 @@ export const classifyLocalTerminalViewport = (
   const bottomSix = nonEmptyLines.slice(-6);
   const bottomJoined = tailLines.join('\n');
 
-  const hasIdleTuiFooter = tailLines.some((line) =>
+  const hasIdleTuiFooter = bottomSix.some((line) =>
     AI_TUI_FOOTER_HINTS.some((pattern) => pattern.test(line)),
   );
   const hasBorderedInputBox = tailLines.some((line, index) => {
     const trimmed = line.trim();
-    if (!/^[❯›>](?:\s|$)/.test(trimmed)) {
+    if (!TUI_INPUT_LINE_PATTERN.test(trimmed)) {
       return false;
     }
     const prevBorder = index > 0 && BORDER_ONLY_LINE_PATTERN.test(tailLines[index - 1].trim());
@@ -444,25 +523,27 @@ export const classifyLocalTerminalViewport = (
     .reverse()
     .find((line) => !BORDER_ONLY_LINE_PATTERN.test(line.trim())) ?? '';
 
-  const isShellPrompt = SHELL_PROMPT_PATTERNS.some((pattern) =>
-    pattern.test(lastContentLine.trim()),
-  );
-  const isAtIdlePrompt = isShellPrompt || hasIdleTuiFooter || hasBorderedInputBox;
+  // Shell 提示符已回到最底部，滚屏里上一条命令的忙碌或审批文本已经结束。
+  if (isLocalTerminalShellPrompt(lastContentLine)) {
+    return { isActivelyWorking: false, needsInputPrompt: false, isAtIdlePrompt: true, isFreshTuiWelcome: false, isShellPrompt: true };
+  }
+  const isAtIdlePrompt = hasIdleTuiFooter || hasBorderedInputBox;
 
   const isFreshTuiWelcome =
     isAtIdlePrompt &&
     FRESH_TUI_WELCOME_PATTERNS.some((pattern) => pattern.test(bottomJoined));
 
   // 运行中的关键特征：只要存在中断提示或底部活跃 spinner，就判定仍在执行，不能过早误报完成。
-  const hasInterruptHint = tailLines.some((line) => ACTIVE_INTERRUPT_PATTERN.test(line));
+  const hasInterruptHint = bottomSix.some((line) =>
+    ACTIVE_INTERRUPT_PATTERN.test(line) || ACTIVE_CANCEL_TIMER_PATTERN.test(line),
+  );
   const hasBottomSpinner = bottomSix.some(
     (line) =>
       ACTIVE_STATUS_SPINNER_PATTERN.test(line.trim()) ||
       ACTIVE_TOKEN_PROGRESS_PATTERN.test(line),
   );
-  // 若下方已经回到带快捷键栏的空闲输入框（如 Claude 结束后的 `✻ Brewed for 42s` 汇总行），则不算仍在执行。
-  const isActivelyWorking =
-    hasInterruptHint || (hasBottomSpinner && !hasIdleTuiFooter && !hasBorderedInputBox);
+  // AI 工具运行中仍可能保留输入框和快捷键栏，明确的忙碌指示优先。
+  const isActivelyWorking = hasInterruptHint || hasBottomSpinner;
 
   if (isActivelyWorking) {
     return {
@@ -610,7 +691,9 @@ export class LocalTerminalNotificationStateMachine {
   private lastNotifiedAt = 0;
   private lastNeedsInputSignature = '';
   private pendingQuickEvaluationKind: 'title_idle' | 'bell' | 'title_needs_input' | null = null;
-  private pendingOsc133ExitCode: number | undefined;
+  private programStatus: ProgramStatus | undefined;
+  private lastCompletedAt = -Infinity;
+  private cancelled = false;
 
   constructor(config: LocalTerminalTrackerConfig) {
     this.sessionTitle = config.sessionTitle;
@@ -636,14 +719,18 @@ export class LocalTerminalNotificationStateMachine {
     }
     this.lastUserInputAt = nowMs;
 
-    // Ctrl+C 视为主动取消当前任务，清空运行态以避免误报“任务已完成”。
-    if (data.includes('\x03')) {
+    // 忽略取消后的尾帧；Esc 只在交互式任务正运行时视为中断，方向键等复合序列照常处理。
+    if (data.includes('\x03') || (data === '\x1b' && (
+      this.programStatus === 'working' || this.workingEvidence === 'title' || this.workingEvidence === 'screen'
+    ))) {
+      this.cancelled = true;
       this.resetWorkingState();
       this.pendingQuickEvaluationKind = null;
       return;
     }
 
     if (data.includes('\r') || data.includes('\n')) {
+      this.cancelled = false;
       this.lastSubmittedAt = nowMs;
       this.workingSinceAt = nowMs;
       this.workingEvidence = 'none';
@@ -651,6 +738,7 @@ export class LocalTerminalNotificationStateMachine {
       this.notifiedForCurrentTurn = false;
       this.lastNeedsInputSignature = '';
       this.pendingQuickEvaluationKind = null;
+      this.lastTitleState = 'unknown';
       return;
     }
 
@@ -661,11 +749,21 @@ export class LocalTerminalNotificationStateMachine {
     this.lastResizeAt = nowMs;
   }
 
+  // 渲染期间采样忙碌帧。CLI 持续更新进度时，静默计时器往往在本轮结束后才首次到期。
+  observeViewport(readLines: () => readonly string[], nowMs: number) {
+    if (this.programStatus === undefined && !this.cancelled && this.workingSinceAt !== null &&
+      this.workingEvidence !== 'screen' && nowMs - this.lastResizeAt > RESIZE_REDRAW_SUPPRESS_MS &&
+      classifyLocalTerminalViewport(readLines()).isActivelyWorking) {
+      this.workingEvidence = 'screen';
+    }
+  }
+
   processOutputChunk(
     content: string,
     nowMs: number,
   ): {
     immediateNotifications: LocalTerminalNotificationDecision[];
+    protocolReplies: string[];
     requestQuickCheck: boolean;
     scheduleSettleCheck: boolean;
   } {
@@ -674,10 +772,24 @@ export class LocalTerminalNotificationStateMachine {
     this.scannerState = state;
 
     const immediateNotifications: LocalTerminalNotificationDecision[] = [];
+    const protocolReplies: string[] = [];
     let requestQuickCheck = false;
 
     for (const signal of signals) {
+      if (signal.type === 'program_status_query') {
+        protocolReplies.push(signal.reply);
+        continue;
+      }
+      if (signal.type === 'program_status') {
+        const decision = this.applyProgramStatus(signal, nowMs);
+        if (decision) immediateNotifications.push(decision);
+        requestQuickCheck = false;
+        continue;
+      }
+
       if (signal.type === 'osc_notify') {
+        // 报告程序状态后，以状态转换为准，避免同一轮 OSC 9/99/777 再弹一次。
+        if (this.programStatus !== undefined || this.cancelled) continue;
         const kind = classifyOscMessageKind(signal.title, signal.body);
         if (this.canNotify(kind, signal.body, nowMs)) {
           this.markNotified(kind, signal.body, nowMs);
@@ -696,7 +808,7 @@ export class LocalTerminalNotificationStateMachine {
         const recentlyTypedNonEnter =
           this.lastNonEnterInputAt > 0 && nowMs - this.lastNonEnterInputAt < BEL_INPUT_SUPPRESS_MS;
         const duringStartup = nowMs - this.createdAtMs < BEL_STARTUP_SUPPRESS_MS;
-        if (!recentlyTypedNonEnter && !duringStartup) {
+        if (this.programStatus === undefined && !this.cancelled && !recentlyTypedNonEnter && !duringStartup) {
           this.pendingQuickEvaluationKind = 'bell';
           requestQuickCheck = true;
         }
@@ -715,6 +827,7 @@ export class LocalTerminalNotificationStateMachine {
           this.topic = undefined;
         }
 
+        if (this.programStatus !== undefined || this.cancelled) continue;
         const nextTitleState = classifyTerminalTitleActivity(
           signal.title,
           this.sessionTitle,
@@ -723,7 +836,7 @@ export class LocalTerminalNotificationStateMachine {
         if (nextTitleState === 'needs_input' && this.lastTitleState !== 'needs_input') {
           this.pendingQuickEvaluationKind = 'title_needs_input';
           requestQuickCheck = true;
-        } else if (nextTitleState === 'working') {
+        } else if (nextTitleState === 'working' && this.lastTitleState !== 'working') {
           this.workingEvidence = 'title';
           this.workingSinceAt ??= this.lastSubmittedAt ?? nowMs;
           this.notifiedForCurrentTurn = false;
@@ -738,6 +851,8 @@ export class LocalTerminalNotificationStateMachine {
       }
 
       if (signal.type === 'osc133_start') {
+        this.programStatus = undefined;
+        this.cancelled = false;
         this.workingEvidence = 'osc133';
         this.workingSinceAt = nowMs;
         this.notifiedForCurrentTurn = false;
@@ -746,23 +861,31 @@ export class LocalTerminalNotificationStateMachine {
 
       if (signal.type === 'osc133_end') {
         if (
+          this.programStatus === undefined && !this.cancelled && signal.exitCode !== 130 &&
           this.workingSinceAt !== null &&
           nowMs - this.workingSinceAt >= GENERIC_MIN_WORK_DURATION_MS
         ) {
-          this.pendingOsc133ExitCode = signal.exitCode;
+          const kind = signal.exitCode ? 'failed' : 'completed';
           const summary = this.topic ?? '';
-          if (this.canNotify('completed', summary, nowMs)) {
-            this.markNotified('completed', summary, nowMs);
-            this.resetWorkingState();
+          if (this.canNotify(kind, summary, nowMs)) {
+            this.markNotified(kind, summary, nowMs);
             immediateNotifications.push({
-              kind: 'completed',
+              kind,
               body: summary,
               source: 'osc133',
             });
           }
-        } else {
-          this.resetWorkingState();
         }
+        this.programStatus = undefined;
+        this.cancelled ||= signal.exitCode === 130;
+        this.pendingQuickEvaluationKind = null;
+        this.lastTitleState = 'unknown';
+        this.resetWorkingState();
+      }
+
+      if (signal.type === 'osc133_prompt' && this.programStatus !== undefined) {
+        this.programStatus = undefined;
+        this.resetWorkingState();
       }
     }
 
@@ -783,6 +906,7 @@ export class LocalTerminalNotificationStateMachine {
 
     return {
       immediateNotifications,
+      protocolReplies,
       requestQuickCheck,
       scheduleSettleCheck,
     };
@@ -794,6 +918,15 @@ export class LocalTerminalNotificationStateMachine {
     nowMs: number,
   ): LocalTerminalNotificationDecision | null {
     const assessment = classifyLocalTerminalViewport(lines);
+    if (this.programStatus !== undefined) {
+      // 部分 CLI 退出时省略 clear，Shell 提示符回来后交还给普通命令检测。
+      if (assessment.isShellPrompt && trigger === 'settle') {
+        this.programStatus = undefined;
+        this.resetWorkingState();
+      }
+      return null;
+    }
+    if (this.cancelled) return null;
 
     if (assessment.isActivelyWorking) {
       // 屏幕明确还在运行（如 esc to interrupt / Thinking），保留或提升为工作态，不发完成通知。
@@ -801,7 +934,6 @@ export class LocalTerminalNotificationStateMachine {
         this.workingEvidence = 'screen';
       }
       this.workingSinceAt ??= this.lastSubmittedAt ?? nowMs;
-      this.notifiedForCurrentTurn = false;
       this.pendingQuickEvaluationKind = null;
       return null;
     }
@@ -886,10 +1018,10 @@ export class LocalTerminalNotificationStateMachine {
         workDurationMs >= GENERIC_MIN_WORK_DURATION_MS &&
         wallElapsedMs >= GENERIC_MIN_WORK_DURATION_MS;
 
-      const settledEnough =
-        (hasAgentWorkEvidence &&
-          (workDurationMs >= AGENT_MIN_WORK_DURATION_MS || this.workingEvidence === 'title')) ||
-        (hasLongCommandEvidence && assessment.isAtIdlePrompt);
+      // 静默本身可能是网络等待或无输出的工具调用，必须看到终端回到输入提示符。
+      const settledEnough = assessment.isAtIdlePrompt && (
+        assessment.isShellPrompt || this.lastTitleState !== 'working'
+      ) && (hasLongCommandEvidence || (hasAgentWorkEvidence && workDurationMs >= AGENT_MIN_WORK_DURATION_MS));
 
       if (settledEnough) {
         const summary = this.topic || '';
@@ -908,8 +1040,45 @@ export class LocalTerminalNotificationStateMachine {
     return null;
   }
 
-  getPendingOsc133ExitCode() {
-    return this.pendingOsc133ExitCode;
+  // 显式状态按轮次结算，区分启动、等待输入、中断与任务结束。
+  private applyProgramStatus(
+    signal: Extract<LocalTerminalSignal, { type: 'program_status' }>,
+    nowMs: number,
+  ): LocalTerminalNotificationDecision | null {
+    const previous = this.programStatus;
+    const { status, app, title, body } = signal;
+    this.programStatus = status === 'clear' ? undefined : status;
+    this.pendingQuickEvaluationKind = null;
+    if (status === 'working') {
+      if (previous !== 'working') {
+        this.notifiedForCurrentTurn = false;
+        this.lastNeedsInputSignature = '';
+        if (previous === 'idle') this.cancelled = false;
+      }
+      return null;
+    }
+
+    // OpenCode 将进行中的会话汇总到根状态，收尾只回报 idle。需要有实际提交过的任务才提醒。
+    const openCodeFinished = status === 'idle' && app === 'opencode' && previous === 'working' &&
+      this.lastSubmittedAt !== null && nowMs - this.lastSubmittedAt >= AGENT_MIN_WORK_DURATION_MS;
+    if (status !== 'blocked') {
+      this.resetWorkingState();
+    }
+    if (this.cancelled || status === 'clear' || (status === 'idle' && !openCodeFinished)) {
+      return null;
+    }
+    if (previous === status && status !== 'blocked') {
+      return null;
+    }
+
+    const kind = status === 'blocked' ? 'needs_input' : status === 'error' ? 'failed' : 'completed';
+    const summary = body || title || this.topic || '';
+    if (status === 'blocked' && previous === 'blocked' && summary.trim().toLowerCase() === this.lastNeedsInputSignature) {
+      return null;
+    }
+    if (!this.canNotify(kind, summary, nowMs, true)) return null;
+    this.markNotified(kind, summary, nowMs);
+    return { kind, app, body: summary, source: 'program_status' };
   }
 
   private resetWorkingState() {
@@ -917,13 +1086,13 @@ export class LocalTerminalNotificationStateMachine {
     this.workingEvidence = 'none';
     this.lastSubmittedAt = null;
     this.outputChunksDuringWork = 0;
-    this.pendingOsc133ExitCode = undefined;
   }
 
   private canNotify(
     kind: LocalTerminalNotificationKind,
     signature: string,
     nowMs: number,
+    explicitBoundary = false,
   ): boolean {
     if (kind === 'needs_input') {
       const normalized = signature.trim().toLowerCase();
@@ -936,7 +1105,9 @@ export class LocalTerminalNotificationStateMachine {
     if (this.notifiedForCurrentTurn) {
       return false;
     }
-    return nowMs - this.lastNotifiedAt >= NOTIFICATION_COOLDOWN_MS;
+    return nowMs - this.lastCompletedAt >= (
+      explicitBoundary ? PROGRAM_STATUS_NOTICE_INTERVAL_MS : NOTIFICATION_COOLDOWN_MS
+    );
   }
 
   private markNotified(
@@ -950,6 +1121,7 @@ export class LocalTerminalNotificationStateMachine {
       // 审批确认后本轮尚未完成，允许用户在授权后继续收到最终完成提醒。
       this.notifiedForCurrentTurn = false;
     } else {
+      this.lastCompletedAt = nowMs;
       this.notifiedForCurrentTurn = true;
     }
   }

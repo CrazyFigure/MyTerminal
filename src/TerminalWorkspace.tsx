@@ -36,6 +36,7 @@ import {
   recordLocalTerminalResize,
   registerLocalTerminalViewportReader,
 } from './application/terminal/localTerminalNotifier';
+import { isLocalTerminalShellPrompt } from './domain/terminal/localTerminalNotifications';
 
 import {
   buildTerminalTheme,
@@ -2354,6 +2355,14 @@ export function TerminalWorkspace({
             for (let row = startRow; row <= endRow; row += 1) {
               const line = buffer.getLine(row);
               if (line) {
+                // PSReadLine 的行内建议画在光标右侧，不能把建议误当成提示符后仍有命令。
+                if (row === startRow + buffer.cursorY) {
+                  const beforeCursor = line.translateToString(true, 0, buffer.cursorX);
+                  if (isLocalTerminalShellPrompt(beforeCursor)) {
+                    lines.push(beforeCursor);
+                    continue;
+                  }
+                }
                 lines.push(line.translateToString(true));
               }
             }
