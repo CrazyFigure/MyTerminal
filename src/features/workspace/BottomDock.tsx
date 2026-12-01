@@ -4,6 +4,7 @@ import { Check, ChevronDown, ChevronUp, Copy, GripVertical, Pencil, Play, Plus, 
 import { translateStatus, type TranslationKey } from '../../i18n';
 import { Tooltip } from '../../components/Tooltip';
 import { writeClipboardText } from '../../clipboard';
+import { isTunnelActive } from '../../domain/tunnels/model';
 import { scoreCommandMatch } from '../../shared/fuzzy';
 import {
   isPointInsideElement,
@@ -391,7 +392,7 @@ export function BottomDock({
             <>
               <button
                 className="secondary-button"
-                disabled={!connectionTunnels.some((item) => item.status !== 'running')}
+                disabled={!connectionTunnels.some((item) => !isTunnelActive(item))}
                 onClick={() => void onStartAllTunnels()}
                 style={buildActionButtonStyle(t('tunnelStartAll'), compactActions)}
                 type="button"
@@ -400,7 +401,7 @@ export function BottomDock({
               </button>
               <button
                 className="secondary-button"
-                disabled={!connectionTunnels.some((item) => item.status === 'running')}
+                disabled={!connectionTunnels.some(isTunnelActive)}
                 onClick={() => void onStopAllTunnels()}
                 style={buildActionButtonStyle(t('tunnelStopAll'), compactActions)}
                 type="button"
@@ -477,7 +478,7 @@ export function BottomDock({
                     <button className="ghost-button slim" onClick={() => onDuplicateTunnel(tunnel)} type="button">
                       <Copy size={14} /> {t('copy')}
                     </button>
-                    {tunnel.status === 'running' ? (
+                    {isTunnelActive(tunnel) ? (
                       <button className="ghost-button slim" onClick={() => void onCloseTunnel(tunnel.id)} type="button">
                         <Square size={14} /> {t('stop')}
                       </button>

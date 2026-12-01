@@ -15,7 +15,8 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use ssh2::{Channel, MethodType, Session};
+use socket2::{SockRef, TcpKeepalive};
+use ssh2::{Channel, ErrorCode, MethodType, Session};
 
 use crate::{
     error::AppError,
@@ -35,8 +36,8 @@ use super::{
 mod tunnels;
 pub(super) use tunnels::{
     cleanup_unused_tunnel_ssh_pool, clear_tunnel_ssh_pools, drop_tunnel_ssh_pool,
-    get_or_create_tunnel_ssh_pool, mark_connection_tunnels_stopped, spawn_tunnel_listener,
-    stop_connection_tunnel_runtimes,
+    get_or_create_tunnel_ssh_pool, mark_connection_tunnels_stopped, probe_tunnel,
+    spawn_tunnel_listener, stop_connection_tunnel_runtimes,
 };
 
 pub(super) fn ssh_error(error: impl std::fmt::Display) -> AppError {
@@ -456,6 +457,15 @@ fn connect_first_hop(
 fn prepare_ssh_tcp_stream(tcp: &TcpStream) -> Result<(), AppError> {
     // 交互终端输入是大量小包，必须关闭 Nagle，避免连续字符/退格被 TCP 合并后成批回显。
     tcp.set_nodelay(true)?;
+    // 底层 TCP 保活能回收唤醒后的半开连接。探测间隔设置失败时仍保留系统支持的保活参数。
+    let socket = SockRef::from(tcp);
+    let keepalive = TcpKeepalive::new().with_time(Duration::from_secs(30));
+    if socket
+        .set_tcp_keepalive(&keepalive.clone().with_interval(Duration::from_secs(5)))
+        .is_err()
+    {
+        let _ = socket.set_tcp_keepalive(&keepalive);
+    }
     // 底层 socket 必须先切到 OS 非阻塞：libssh2 的阻塞 API 会自行 wait_socket，
     // 交互 Shell 的非阻塞 API 才能稳定收到 EAGAIN/WouldBlock，而不是 transport read。
     tcp.set_nonblocking(true)?;
@@ -590,29 +600,38 @@ fn is_transient_socket_error(error: &std::io::Error) -> bool {
     )
 }
 
-pub(super) fn open_direct_tcpip_channel(
+// 服务端明确拒绝转发时，SSH 会话仍可服务其他目标；超时或传输失败后则需换连接。
+enum DirectTcpipError {
+    Rejected,
+    Transport,
+}
+
+fn open_direct_tcpip_channel(
     session: &Session,
     remote_host: &str,
     remote_port: u16,
-    stop_flag: &AtomicBool,
-) -> Result<Option<Channel>, AppError> {
+    should_stop: impl Fn() -> bool,
+) -> Result<Option<Channel>, DirectTcpipError> {
     let started_at = Instant::now();
     loop {
-        if stop_flag.load(Ordering::Relaxed) {
+        if should_stop() {
             return Ok(None);
         }
 
         match session.channel_direct_tcpip(remote_host, remote_port, None) {
             Ok(channel) => return Ok(Some(channel)),
-            Err(error) if is_transient_ssh_error(&error) => {
+            // libssh2 CHANNEL_FAILURE 表示服务端明确回复拒绝，如目标不可达或禁止转发。
+            Err(error) if error.code() == ErrorCode::Session(-21) => {
+                return Err(DirectTcpipError::Rejected);
+            }
+            // 只有 EAGAIN 表示当前建通道请求仍待完成。
+            Err(error) if error.code() == ErrorCode::Session(-37) => {
                 if started_at.elapsed() > SSH_IO_TIMEOUT {
-                    return Err(AppError::Ssh(format!(
-                        "tunnel channel open timed out for {remote_host}:{remote_port}"
-                    )));
+                    return Err(DirectTcpipError::Transport);
                 }
                 thread::sleep(TUNNEL_TRANSFER_IDLE_WAIT);
             }
-            Err(error) => return Err(ssh_error(error)),
+            Err(_) => return Err(DirectTcpipError::Transport),
         }
     }
 }
@@ -630,10 +649,10 @@ fn close_tunnel_channel(mut channel: Channel) {
     }
 }
 
-pub(super) fn proxy_tcp_stream(
+fn proxy_tcp_stream(
     mut local_stream: TcpStream,
     mut channel: Channel,
-    stop_flag: Arc<AtomicBool>,
+    should_stop: impl Fn() -> bool,
 ) -> bool {
     let _ = local_stream.set_nodelay(true);
     let _ = local_stream.set_nonblocking(true);
@@ -648,7 +667,7 @@ pub(super) fn proxy_tcp_stream(
     let mut local_write_shutdown = false;
     let mut session_reusable = true;
 
-    while !stop_flag.load(Ordering::Relaxed) {
+    while !should_stop() {
         let mut made_progress = false;
         let mut wrote_remote = false;
 
@@ -790,9 +809,6 @@ pub(super) fn proxy_tcp_stream(
         }
     }
 
-    if stop_flag.load(Ordering::Relaxed) {
-        session_reusable = false;
-    }
     close_tunnel_channel(channel);
     session_reusable
 }
@@ -820,25 +836,25 @@ fn spawn_jump_bridge(
                         let _ = local_stream.shutdown(Shutdown::Both);
                         break;
                     }
-                    let channel = match open_direct_tcpip_channel(
-                        &session,
-                        &target_host,
-                        target_port,
-                        &thread_stop_flag,
-                    ) {
-                        Ok(Some(channel)) => channel,
-                        Ok(None) => {
-                            let _ = local_stream.shutdown(Shutdown::Both);
-                            break;
-                        }
-                        Err(_) => {
-                            let _ = local_stream.shutdown(Shutdown::Both);
-                            continue;
-                        }
-                    };
+                    let channel =
+                        match open_direct_tcpip_channel(&session, &target_host, target_port, || {
+                            thread_stop_flag.load(Ordering::Relaxed)
+                        }) {
+                            Ok(Some(channel)) => channel,
+                            Ok(None) => {
+                                let _ = local_stream.shutdown(Shutdown::Both);
+                                break;
+                            }
+                            Err(_) => {
+                                let _ = local_stream.shutdown(Shutdown::Both);
+                                continue;
+                            }
+                        };
                     let bridge_stop = Arc::clone(&thread_stop_flag);
                     thread::spawn(move || {
-                        if !proxy_tcp_stream(local_stream, channel, bridge_stop) {
+                        if !proxy_tcp_stream(local_stream, channel, || {
+                            bridge_stop.load(Ordering::Relaxed)
+                        }) {
                             // 单条桥接流失败只影响当前连接；外层 listener 继续接收后续重连。
                         }
                     });

@@ -35,6 +35,13 @@ pub struct TunnelRecord {
     pub status: String,
 }
 
+impl TunnelRecord {
+    /// 判断显示状态是否对应一个仍需运行或恢复的监听。
+    pub(crate) fn has_active_status(&self) -> bool {
+        matches!(self.status.as_str(), "checking" | "running" | "unreachable")
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapState {

@@ -38,3 +38,6 @@ export const getTunnelDraftValidationKey = (draft: TunnelDraft, existingTunnels:
 
   return undefined;
 };
+// 检测中或暂不可达的隧道仍有监听和自动恢复任务，用户可以主动停止。
+export const isTunnelActive = ({ status }: Pick<TunnelRecord, 'status'>) =>
+  status === 'checking' || status === 'running' || status === 'unreachable';

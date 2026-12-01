@@ -417,6 +417,9 @@ pub fn delete_connection(
     let mut tunnels = persisted_tunnels;
     tunnels.retain(|item| item.connection_id != connection_id);
     state.storage.save_tunnels(&tunnels)?;
+    // 删除连接配置时顺带清理对应隧道的手动停止记录。
+    let remaining_ids: HashSet<_> = tunnels.iter().map(|tunnel| &tunnel.id).collect();
+    lock_manually_stopped_tunnels(&state)?.retain(|id| remaining_ids.contains(id));
 
     Ok(true)
 }

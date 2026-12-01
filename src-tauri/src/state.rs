@@ -275,8 +275,10 @@ pub struct TunnelSshPoolSession {
     pub session: Session,
     /// 当前 session 上正在转发的 direct-tcpip channel 数量。
     pub active_channels: usize,
-    /// 出现 transport 级错误后不再分配新 channel，等现有 channel 退出后移除。
-    pub failed: bool,
+    /// libssh2 的非阻塞 direct-tcpip 请求按 session 保存中间状态，同一时间只允许一个请求。
+    pub opening_channel: bool,
+    /// 传输失效时通知现有转发退出，并阻止继续分配新通道。
+    pub failed: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for TunnelSshPoolSession {
@@ -285,7 +287,8 @@ impl std::fmt::Debug for TunnelSshPoolSession {
             .debug_struct("TunnelSshPoolSession")
             .field("id", &self.id)
             .field("active_channels", &self.active_channels)
-            .field("failed", &self.failed)
+            .field("opening_channel", &self.opening_channel)
+            .field("failed", &self.failed.load(std::sync::atomic::Ordering::Relaxed))
             .finish()
     }
 }
@@ -373,6 +376,8 @@ pub struct AppState {
     pub tunnels: Mutex<HashMap<String, TunnelRuntime>>,
     /// 串行化隧道配置与监听的读改写，避免多个 SSH 标签或手动操作重复绑定端口、覆盖状态。
     pub tunnel_operations: Mutex<()>,
+    /// 在当前应用进程中记住用户主动停止的隧道，避免 SSH 重连时误启动。
+    pub manually_stopped_tunnels: Mutex<std::collections::HashSet<String>>,
     /// SSH 隧道专用会话池按连接配置共享，避免每个网页请求都重新握手。
     pub tunnel_ssh_pools: Mutex<HashMap<String, Arc<TunnelSshPool>>>,
     /// SSH 保活间隔（秒，0=关闭）。后台守护线程和交互终端各自克隆一份 Arc 读取；保存设置时热更新，无需重连。
@@ -388,15 +393,14 @@ impl AppState {
     /// 从指定存储初始化运行时；测试使用独占临时目录，避免触碰用户配置。
     pub(crate) fn from_storage(storage: StorageService) -> Result<Self, AppError> {
         let mut persisted_tunnels = storage.load_tunnels()?;
-        let had_running_tunnels = persisted_tunnels
-            .iter()
-            .any(|tunnel| tunnel.status == "running");
-        if had_running_tunnels {
-            for tunnel in &mut persisted_tunnels {
-                if tunnel.status == "running" {
-                    tunnel.status = "stopped".into();
-                }
+        let mut reset_status = false;
+        for tunnel in &mut persisted_tunnels {
+            if tunnel.has_active_status() {
+                tunnel.status = "stopped".into();
+                reset_status = true;
             }
+        }
+        if reset_status {
             storage.save_tunnels(&persisted_tunnels)?;
         }
 
@@ -423,6 +427,7 @@ impl AppState {
             agent_terminal_bindings: Mutex::new(HashMap::new()),
             tunnels: Mutex::new(HashMap::new()),
             tunnel_operations: Mutex::new(()),
+            manually_stopped_tunnels: Mutex::new(std::collections::HashSet::new()),
             tunnel_ssh_pools: Mutex::new(HashMap::new()),
             ssh_keepalive_interval_sec: Arc::new(AtomicU64::new(keepalive_interval_sec)),
         })

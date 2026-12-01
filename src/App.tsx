@@ -218,6 +218,7 @@ export default function App() {
     closeTunnel,
     deleteTunnel,
     applyTunnelStatusChange,
+    refreshTunnelStatuses,
     commandBuffers,
     connections,
     currentRemotePath,
@@ -285,6 +286,7 @@ export default function App() {
       closeTunnel: state.closeTunnel,
       deleteTunnel: state.deleteTunnel,
       applyTunnelStatusChange: state.applyTunnelStatusChange,
+      refreshTunnelStatuses: state.refreshTunnelStatuses,
       commandBuffers: state.commandBuffers,
       connections: state.connections,
       currentRemotePath: state.currentRemotePath,
@@ -1149,10 +1151,20 @@ export default function App() {
     };
   }, [adoptSession]);
 
-  // 同步自动启动及健康监控结果；启动标记用于区分停止态恢复与迟到的健康探测。
+  // 订阅状态变化，窗口恢复和订阅就绪时补读快照，覆盖后台暂停期间遗漏的事件。
   useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
     let unlistenFn: (() => void) | undefined;
     let isMounted = true;
+    const catchUpTunnels = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshTunnelStatuses();
+      }
+    };
+    window.addEventListener('focus', catchUpTunnels);
+    document.addEventListener('visibilitychange', catchUpTunnels);
     void import('@tauri-apps/api/event').then(({ listen }) =>
       listen<TunnelRecord & { automaticStart?: boolean }>('tunnel-status-changed', (event) => {
         if (event.payload && typeof event.payload === 'object') {
@@ -1162,6 +1174,7 @@ export default function App() {
     ).then((unlisten) => {
       if (isMounted) {
         unlistenFn = unlisten;
+        catchUpTunnels();
       } else {
         unlisten();
       }
@@ -1171,9 +1184,11 @@ export default function App() {
 
     return () => {
       isMounted = false;
+      window.removeEventListener('focus', catchUpTunnels);
+      document.removeEventListener('visibilitychange', catchUpTunnels);
       unlistenFn?.();
     };
-  }, [applyTunnelStatusChange]);
+  }, [applyTunnelStatusChange, refreshTunnelStatuses]);
 
 
   useEffect(() => {
@@ -1232,7 +1247,8 @@ export default function App() {
 
   // 命令输入框按会话分别暂存，切换标签时各自的半句命令都还在。
   const activeCommand = activeSessionId ? commandBuffers[activeSessionId] ?? '' : '';
-  const activeBottomTab = activeRemoteConnectionId ? bottomTabByConnection[activeRemoteConnectionId] ?? globalBottomTab : globalBottomTab;
+  // 隧道配置与页签选择属于连接，握手、掉线和重连期间也要保留。
+  const activeBottomTab = activeConnectionId ? bottomTabByConnection[activeConnectionId] ?? globalBottomTab : globalBottomTab;
   const sessionContextSession = useMemo(
     () => sessions.find((session) => session.id === sessionContextMenu?.sessionId),
     [sessionContextMenu?.sessionId, sessions],
@@ -2403,8 +2419,8 @@ export default function App() {
             }}
             onChangeTab={(tab) => {
               setGlobalBottomTab(tab);
-              if (activeRemoteConnectionId) {
-                setBottomTabByConnection((current) => ({ ...current, [activeRemoteConnectionId]: tab }));
+              if (activeConnectionId) {
+                setBottomTabByConnection((current) => ({ ...current, [activeConnectionId]: tab }));
               }
             }}
             onCloseTunnel={closeTunnel}
@@ -2423,8 +2439,8 @@ export default function App() {
                 setCommandBuffer(activeSessionId, command);
               }
               setGlobalBottomTab('commands');
-              if (activeRemoteConnectionId) {
-                setBottomTabByConnection((current) => ({ ...current, [activeRemoteConnectionId]: 'commands' }));
+              if (activeConnectionId) {
+                setBottomTabByConnection((current) => ({ ...current, [activeConnectionId]: 'commands' }));
               }
               if (bottomDockCollapsed) {
                 setBottomDockCollapsed(false);

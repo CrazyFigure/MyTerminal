@@ -10,6 +10,16 @@ pub(super) fn lock_tunnel_operations(state: &AppState) -> Result<MutexGuard<'_, 
         .map_err(|_| AppError::Validation("tunnel operation lock is unavailable".into()))
 }
 
+/// 调用方持有操作锁，使手动停止和 SSH 自动启动按同一顺序处理。
+pub(super) fn lock_manually_stopped_tunnels(
+    state: &AppState,
+) -> Result<MutexGuard<'_, HashSet<String>>, AppError> {
+    state
+        .manually_stopped_tunnels
+        .lock()
+        .map_err(|_| AppError::Validation("stopped tunnel lock is unavailable".into()))
+}
+
 /// 调用方持有操作锁。已有监听直接复用，避免重复打开 SSH 时中断转发或重新抢占端口。
 fn ensure_tunnel_started(
     state: &AppState,
@@ -20,17 +30,10 @@ fn ensure_tunnel_started(
         .get(&tunnel.id)
         .is_some_and(|runtime| !runtime.stop_flag.load(Ordering::Relaxed))
     {
-        // 健康监控标记的异常状态仍由监控恢复，复用监听本身不代表 SSH 已恢复。
-        if tunnel.status != "error" {
-            tunnel.status = "running".into();
-        }
+        // 已有监听的状态由实际探测决定，Shell 重连或重复启动不能提前标记为健康。
         return Ok(false);
     }
 
-    let removed = lock_tunnels(state)?.remove(&tunnel.id);
-    if removed.is_some() {
-        cleanup_unused_tunnel_ssh_pool(state, &connection.id)?;
-    }
     validate_tunnel_fields(tunnel)?;
     let stop_flag = Arc::new(AtomicBool::new(false));
     let pool = get_or_create_tunnel_ssh_pool(state, connection)?;
@@ -56,7 +59,7 @@ fn ensure_tunnel_started(
             pool,
         },
     );
-    tunnel.status = "running".into();
+    tunnel.status = "checking".into();
     Ok(true)
 }
 
@@ -98,7 +101,26 @@ pub(super) fn start_tunnel_by_id(
         Vec::new()
     };
     save_started_tunnels(state, &tunnels, &started_ids)?;
+    lock_manually_stopped_tunnels(state)?.remove(tunnel_id);
     Ok(tunnels[index].clone())
+}
+
+/// 记录用户的停止意图，再关闭监听，后续 SSH 重连会跳过该隧道。
+pub(super) fn stop_tunnel_by_id(state: &AppState, tunnel_id: &str) -> Result<(), AppError> {
+    let _operation = lock_tunnel_operations(state)?;
+    let mut tunnels = state.storage.load_tunnels()?;
+    let Some(tunnel) = tunnels.iter_mut().find(|tunnel| tunnel.id == tunnel_id) else {
+        return Ok(());
+    };
+    tunnel.status = "stopped".into();
+    state.storage.save_tunnels(&tunnels)?;
+    lock_manually_stopped_tunnels(state)?.insert(tunnel_id.to_owned());
+    let removed = lock_tunnels(state)?.remove(tunnel_id);
+    if let Some(runtime) = removed {
+        runtime.stop_flag.store(true, Ordering::Relaxed);
+        cleanup_unused_tunnel_ssh_pool(state, &runtime.connection_id)?;
+    }
+    Ok(())
 }
 
 /// 调用方持有操作锁；单条端口冲突不阻止其余配置启动，并保留每条失败原因。
@@ -110,15 +132,20 @@ fn start_configured_tunnels(
     let mut changed = Vec::new();
     let mut started_ids = Vec::new();
     let mut failures = Vec::new();
+    let manually_stopped = lock_manually_stopped_tunnels(state)?;
     for tunnel in tunnels
         .iter_mut()
-        .filter(|item| item.connection_id == connection.id)
+        .filter(|item| item.connection_id == connection.id && !manually_stopped.contains(&item.id))
     {
         match ensure_tunnel_started(state, connection, tunnel) {
             Ok(true) => started_ids.push(tunnel.id.clone()),
             Ok(false) => {}
             Err(error) => {
-                tunnel.status = "error".into();
+                tunnel.status = if lock_tunnels(state)?.contains_key(&tunnel.id) {
+                    "unreachable".into()
+                } else {
+                    "error".into()
+                };
                 failures.push(format!(
                     "{}（{}:{}）：{error}",
                     tunnel.name, tunnel.bind_address, tunnel.local_port
@@ -159,6 +186,45 @@ pub(super) fn start_session_tunnels(
         on_status(tunnel);
     }
     Ok(failures)
+}
+
+/// 确认探测对象还是同一次启动，防止旧结果覆盖停止、编辑或重启后的记录。
+pub(super) fn is_current_tunnel_runtime(
+    state: &AppState,
+    tunnel_id: &str,
+    previous: &TunnelRuntime,
+) -> Result<bool, AppError> {
+    Ok(lock_tunnels(state)?
+        .get(tunnel_id)
+        .is_some_and(|runtime| Arc::ptr_eq(&runtime.stop_flag, &previous.stop_flag)))
+}
+
+/// 意外退出的监听仍保有运行意图；后台重新绑定，端口冲突会在后续探测轮继续重试。
+pub(super) fn recover_tunnel_listener(
+    state: &AppState,
+    tunnel_id: &str,
+    previous: &TunnelRuntime,
+    on_status: impl FnOnce(&TunnelRecord),
+) -> Result<(), AppError> {
+    let _operation = lock_tunnel_operations(state)?;
+    if !previous.stop_flag.load(Ordering::Relaxed)
+        || !is_current_tunnel_runtime(state, tunnel_id, previous)?
+        || state.is_shutting_down.load(Ordering::Relaxed)
+    {
+        return Ok(());
+    }
+    let mut tunnels = state.storage.load_tunnels()?;
+    let Some(tunnel) = tunnels.iter_mut().find(|tunnel| tunnel.id == tunnel_id) else {
+        return Ok(());
+    };
+    ensure_tunnel_started(state, &previous.pool.connection, tunnel)?;
+    let record = tunnel.clone();
+    if let Err(error) = save_started_tunnels(state, &tunnels, &[tunnel_id.to_owned()]) {
+        lock_tunnels(state)?.insert(tunnel_id.to_owned(), previous.clone());
+        return Err(error);
+    }
+    on_status(&record);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -272,8 +338,8 @@ mod tests {
         assert!(TcpListener::bind(("127.0.0.1", first.local_port)).is_err());
         assert!(TcpListener::bind(("127.0.0.1", second.local_port)).is_err());
         let saved = fixture.state.storage.load_tunnels().unwrap();
-        assert_eq!(saved[0].status, "running");
-        assert_eq!(saved[1].status, "running");
+        assert_eq!(saved[0].status, "checking");
+        assert_eq!(saved[1].status, "checking");
         assert_eq!(saved[2].status, "stopped");
     }
 
@@ -295,7 +361,7 @@ mod tests {
                         .is_empty());
                     assert_eq!(
                         start_tunnel_by_id(state, "shared").unwrap().status,
-                        "running"
+                        "checking"
                     );
                 });
             }
@@ -315,7 +381,7 @@ mod tests {
             .remove("first-session");
         assert_eq!(
             start_tunnel_by_id(&fixture.state, "shared").unwrap().status,
-            "running"
+            "checking"
         );
         assert!(!original.stop_flag.load(Ordering::Relaxed));
     }
@@ -334,7 +400,7 @@ mod tests {
         assert!(failures[0].contains("blocked"));
         let saved = fixture.state.storage.load_tunnels().unwrap();
         assert_eq!(saved[0].status, "error");
-        assert_eq!(saved[1].status, "running");
+        assert_eq!(saved[1].status, "checking");
         let original = lock_tunnels(&fixture.state).unwrap()["available"].clone();
         drop(blocker);
         assert!(start_session_tunnels(&fixture.state, "session", |_| {})
@@ -348,7 +414,7 @@ mod tests {
             .load_tunnels()
             .unwrap()
             .iter()
-            .all(|record| record.status == "running"));
+            .all(|record| record.status == "checking"));
     }
 
     #[test]
@@ -396,7 +462,7 @@ mod tests {
             .load_tunnels()
             .unwrap()
             .iter()
-            .all(|record| record.status == "running"));
+            .all(|record| record.status == "checking"));
         assert_eq!(lock_tunnels(&fixture.state).unwrap().len(), 2);
     }
 
@@ -406,16 +472,60 @@ mod tests {
         let mut record = tunnel("unhealthy");
         fixture.save(&[record.clone()]);
         start_tunnel_by_id(&fixture.state, "unhealthy").unwrap();
-        record.status = "error".into();
+        record.status = "unreachable".into();
         fixture.save(&[record]);
         let original = lock_tunnels(&fixture.state).unwrap()["unhealthy"].clone();
         assert_eq!(
             start_tunnel_by_id(&fixture.state, "unhealthy")
                 .unwrap()
                 .status,
-            "error"
+            "unreachable"
         );
         assert!(!original.stop_flag.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn ssh_reconnect_respects_manually_stopped_tunnels() {
+        let fixture = Fixture::new();
+        fixture.add_session("initial");
+        fixture.add_session("reconnected");
+        let paused = tunnel("paused");
+        fixture.save(&[paused.clone(), tunnel("running")]);
+        start_session_tunnels(&fixture.state, "initial", |_| {}).unwrap();
+        let old = lock_tunnels(&fixture.state).unwrap()["paused"].clone();
+        stop_tunnel_by_id(&fixture.state, "paused").unwrap();
+
+        start_session_tunnels(&fixture.state, "reconnected", |record| {
+            assert_eq!(record.id, "running");
+        })
+        .unwrap();
+        recover_tunnel_listener(&fixture.state, "paused", &old, |_| panic!("stale listener"))
+            .unwrap();
+        assert_eq!(
+            fixture.state.storage.load_tunnels().unwrap()[0].status,
+            "stopped"
+        );
+
+        // 监听退出后，手动开启重新登记运行意图；旧探测结果不能作用于新监听。
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let listener = loop {
+            match TcpListener::bind(("127.0.0.1", paused.local_port)) {
+                Ok(listener) => break listener,
+                Err(error) if Instant::now() >= deadline => {
+                    panic!("port was not released: {error}")
+                }
+                Err(_) => thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        drop(listener);
+        assert_eq!(
+            start_tunnel_by_id(&fixture.state, "paused").unwrap().status,
+            "checking"
+        );
+        assert!(!is_current_tunnel_runtime(&fixture.state, "paused", &old).unwrap());
+        assert!(!lock_manually_stopped_tunnels(&fixture.state)
+            .unwrap()
+            .contains("paused"));
     }
 
     #[test]

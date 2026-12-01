@@ -11,7 +11,14 @@ const workDir = mkdtempSync(join(tmpdir(), 'myterminal-tunnel-status-'));
 try {
   const bundlePath = join(workDir, 'tunnelActions.mjs');
   await build({
-    entryPoints: ['src/application/store/tunnelActions.ts'],
+    stdin: {
+      contents: `
+        export { createTunnelActions } from './src/application/store/tunnelActions.ts';
+        export { isTunnelActive } from './src/domain/tunnels/model.ts';
+        export { backend } from './src/backend.ts';
+      `,
+      resolveDir: process.cwd(),
+    },
     bundle: true,
     platform: 'node',
     format: 'esm',
@@ -19,7 +26,7 @@ try {
     outfile: bundlePath,
     logLevel: 'silent',
   });
-  const { createTunnelActions } = await import(pathToFileURL(bundlePath).href);
+  const { backend, createTunnelActions, isTunnelActive } = await import(pathToFileURL(bundlePath).href);
   const original = { id: 'configured', connectionId: 'connection', name: '隧道', status: 'stopped' };
   let state = { tunnels: [original] };
   const actions = createTunnelActions(
@@ -51,7 +58,25 @@ try {
   assert.equal(state.tunnels[0].status, 'error');
   actions.applyTunnelStatusChange({ ...original, id: 'deleted', status: 'running', automaticStart: true });
   assert.equal(state.tunnels.length, 1);
-  console.log('隧道状态回归验证通过：自动开启、启动失败、健康恢复、重复事件、迟到保护与删除边界。');
+
+  for (const status of ['checking', 'running', 'unreachable']) {
+    assert.equal(isTunnelActive({ status }), true);
+  }
+  for (const status of ['error', 'stopped']) {
+    assert.equal(isTunnelActive({ status }), false);
+  }
+  // 恢复前台时补齐漏收的状态，快照提交前收到的新事件优先。
+  backend.listTunnels = async () => [{ ...original, status: 'unreachable' }];
+  await actions.refreshTunnelStatuses();
+  assert.equal(state.tunnels[0].status, 'unreachable');
+  let resolveSnapshot;
+  backend.listTunnels = () => new Promise((resolve) => { resolveSnapshot = resolve; });
+  const refresh = actions.refreshTunnelStatuses();
+  actions.applyTunnelStatusChange({ ...original, status: 'running' });
+  resolveSnapshot([{ ...original, status: 'checking' }]);
+  await refresh;
+  assert.equal(state.tunnels[0].status, 'running');
+  console.log('隧道状态回归验证通过，覆盖自动启动、异常恢复、手动停止及前台快照同步。');
 } finally {
   rmSync(workDir, { recursive: true, force: true });
 }

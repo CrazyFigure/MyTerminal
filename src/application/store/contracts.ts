@@ -153,6 +153,7 @@ export type StoreState = {
   closeTunnel: (tunnelId: string) => Promise<void>;
   deleteTunnel: (tunnelId: string) => Promise<void>;
   applyTunnelStatusChange: (tunnel: TunnelRecord & { automaticStart?: boolean }) => void;
+  refreshTunnelStatuses: () => Promise<void>;
   openFavoriteModal: (initialData?: { id?: string; command?: string; remark?: string }) => void;
   closeFavoriteModal: () => void;
   saveFavoriteCommand: (payload: { id?: string; command: string; remark?: string }) => Promise<void>;

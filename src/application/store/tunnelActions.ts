@@ -1,4 +1,5 @@
 import { backend } from '../../backend';
+import { isTunnelActive } from '../../domain/tunnels/model';
 import type { StoreGet, StoreSet, StoreState } from './contracts';
 import { statusText } from './status';
 
@@ -11,7 +12,8 @@ type TunnelActionKeys =
   | 'stopAllTunnels'
   | 'closeTunnel'
   | 'deleteTunnel'
-  | 'applyTunnelStatusChange';
+  | 'applyTunnelStatusChange'
+  | 'refreshTunnelStatuses';
 
 export type TunnelActions = Pick<StoreState, TunnelActionKeys>;
 
@@ -78,10 +80,11 @@ export const createTunnelActions = (set: StoreSet, get: StoreGet): TunnelActions
   },
 
   startTunnel: async (tunnelId) => {
+    const previous = get().tunnels.find((item) => item.id === tunnelId);
     try {
       const tunnel = await backend.startTunnel(tunnelId);
       set((state) => ({
-        tunnels: state.tunnels.map((item) => (item.id === tunnel.id ? tunnel : item)),
+        tunnels: state.tunnels.map((item) => (item === previous ? tunnel : item)),
         statusMessage: statusText(state.settings, 'statusTunnelStarted'),
       }));
     } catch (error) {
@@ -100,25 +103,25 @@ export const createTunnelActions = (set: StoreSet, get: StoreGet): TunnelActions
     }
     // 批量开启只作用于当前连接，与底部面板当前可见范围保持一致。
     const stoppedTunnels = get().tunnels.filter(
-      (item) => item.connectionId === activeConnectionId && item.status !== 'running',
+      (item) => item.connectionId === activeConnectionId && !isTunnelActive(item),
     );
     if (!stoppedTunnels.length) {
       return;
     }
 
-    try {
-      const restarted = await Promise.all(stoppedTunnels.map((item) => backend.startTunnel(item.id)));
-      set((state) => ({
-        tunnels: state.tunnels.map((item) => restarted.find((next) => next.id === item.id) ?? item),
-        statusMessage: statusText(state.settings, 'statusAllTunnelsStarted'),
-      }));
-    } catch (error) {
-      set((state) => ({
-        statusMessage: statusText(state.settings, 'statusTunnelStartFailed', {
-          reason: error instanceof Error ? error.message : String(error),
-        }),
-      }));
-    }
+    // 某个本地端口冲突时，已经启动的其他隧道仍要更新到面板。
+    const results = await Promise.allSettled(stoppedTunnels.map((item) => backend.startTunnel(item.id)));
+    const restarted = new Map(stoppedTunnels.flatMap((item, index) => {
+      const result = results[index];
+      return result.status === 'fulfilled' ? [[item, result.value] as const] : [];
+    }));
+    const failure = results.find((result) => result.status === 'rejected');
+    set((state) => ({
+      tunnels: state.tunnels.map((item) => restarted.get(item) ?? item),
+      statusMessage: failure
+        ? statusText(state.settings, 'statusTunnelStartFailed', { reason: String(failure.reason) })
+        : statusText(state.settings, 'statusAllTunnelsStarted'),
+    }));
   },
 
   stopAllTunnels: async () => {
@@ -127,7 +130,7 @@ export const createTunnelActions = (set: StoreSet, get: StoreGet): TunnelActions
       return;
     }
     const runningTunnels = get().tunnels.filter(
-      (item) => item.connectionId === activeConnectionId && item.status === 'running',
+      (item) => item.connectionId === activeConnectionId && isTunnelActive(item),
     );
     if (!runningTunnels.length) {
       return;
@@ -184,5 +187,31 @@ export const createTunnelActions = (set: StoreSet, get: StoreGet): TunnelActions
         )),
       };
     });
+  },
+
+  // 恢复窗口后只对账运行状态，期间已收到新事件或已编辑的记录由更新后的对象保留。
+  refreshTunnelStatuses: async () => {
+    const before = get().tunnels;
+    if (!before.length) {
+      return;
+    }
+    try {
+      const statuses = new Map((await backend.listTunnels()).map(({ id, status }) => [id, status]));
+      const unchanged = new Set(before);
+      set((state) => {
+        let changed = false;
+        const tunnels = state.tunnels.map((tunnel) => {
+          const status = statuses.get(tunnel.id);
+          if (!unchanged.has(tunnel) || !status || tunnel.status === status) {
+            return tunnel;
+          }
+          changed = true;
+          return { ...tunnel, status };
+        });
+        return changed ? { tunnels } : state;
+      });
+    } catch {
+      // 保留当前列表，下一次前台恢复或后端事件可继续同步。
+    }
   },
 });

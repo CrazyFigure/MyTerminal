@@ -666,6 +666,8 @@ export const messages = {
     statusErrorLabel: '错误',
     statusClosedLabel: '已关闭',
     statusRunningLabel: '运行中',
+    statusTunnelCheckingLabel: '检测中',
+    statusTunnelUnreachableLabel: '不可达 · 自动重试',
     statusStoppedLabel: '已停止',
     ready: '就绪。',
     working: '处理中...',
@@ -1431,6 +1433,8 @@ export const messages = {
     statusErrorLabel: 'error',
     statusClosedLabel: 'closed',
     statusRunningLabel: 'running',
+    statusTunnelCheckingLabel: 'checking',
+    statusTunnelUnreachableLabel: 'unreachable · retrying',
     statusStoppedLabel: 'stopped',
     ready: 'Ready.',
     working: 'Working...',
@@ -1549,6 +1553,8 @@ const statusKeyMap = {
   error: 'statusErrorLabel',
   closed: 'statusClosedLabel',
   running: 'statusRunningLabel',
+  checking: 'statusTunnelCheckingLabel',
+  unreachable: 'statusTunnelUnreachableLabel',
   stopped: 'statusStoppedLabel',
 } as const satisfies Record<string, TranslationKey>;
 

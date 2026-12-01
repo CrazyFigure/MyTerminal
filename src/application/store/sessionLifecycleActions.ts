@@ -684,8 +684,6 @@ export const createSessionLifecycleActions = (
     }
 
     entry.attempts += 1;
-    // 仅当掉线会话本身是当前活动标签时才转移焦点到新会话，后台标签重连不打断用户当前操作。
-    const wasActive = state.activeSessionId === sessionId;
     const previousIndex = Math.max(
       0,
       state.sessions.findIndex((item) => item.id === sessionId),
@@ -707,6 +705,11 @@ export const createSessionLifecycleActions = (
       }
       const openedSession = await backend.openSession(connection.id);
       const nextSession = { ...openedSession, title: connection.name };
+      // 等待后端期间，用户可能主动关闭标签或手动重连；清理已失去归属的会话。
+      if (autoReconnectBySession.get(sessionId) !== entry) {
+        await backend.closeSession(nextSession.id).catch(() => undefined);
+        return;
+      }
       // 迁移重连计划到新会话 ID：保留累计尝试次数，握手期由看门狗接管后续重试。
       autoReconnectBySession.delete(sessionId);
       autoReconnectBySession.set(nextSession.id, entry);
@@ -735,8 +738,8 @@ export const createSessionLifecycleActions = (
           splitLayout,
           commandBuffers: nextCommandBuffers,
           suggestions: nextSuggestions,
-          // 只有原本处于活动标签时才把焦点与远端面板切到新会话。
-          ...(wasActive
+          // 用响应到达时的焦点决定是否切换，避免后台重连抢走用户刚选中的连接和隧道面板。
+          ...(current.activeSessionId === sessionId
             ? {
                 activeSessionId: nextSession.id,
                 activeConnectionId: connection.id,
@@ -753,6 +756,9 @@ export const createSessionLifecycleActions = (
         void get().runAutoReconnect(nextSession.id);
       }, autoReconnectDelayMs(entry.attempts));
     } catch {
+      if (autoReconnectBySession.get(sessionId) !== entry) {
+        return;
+      }
       // openSession 直接失败（如网络不可达）：按退避安排下一次尝试，会话 ID 未变。
       entry.timer = window.setTimeout(() => {
         void get().runAutoReconnect(sessionId);

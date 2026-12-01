@@ -2320,12 +2320,14 @@ select:disabled {
 }
 
 .status-connecting,
+.status-checking,
 .status-stub {
   background: rgba(254, 249, 195, 0.95);
   color: #854d0e;
 }
 
 .status-error,
+.status-unreachable,
 .status-closed,
 .status-stopped {
   background: rgba(254, 226, 226, 0.95);

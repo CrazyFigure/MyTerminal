@@ -107,10 +107,9 @@ const TUNNEL_TRANSFER_IDLE_WAIT: Duration = Duration::from_millis(1);
 const AUXILIARY_IO_TIMEOUT: Duration = Duration::from_secs(10);
 // 后台保活守护线程的最小轮询周期；保活间隔更小时以设置值为准，间隔为 0（关闭）时按此周期空转检查。
 const KEEPALIVE_DAEMON_MIN_TICK: Duration = Duration::from_secs(10);
-// SSH 隧道健康监控线程的轮询周期；每轮探测各运行中隧道底层 SSH 连接的可达性并在状态变化时回传前端。
-const TUNNEL_MONITOR_TICK: Duration = Duration::from_secs(5);
-// 隧道底层连接连续探测失败达到该次数才判定为异常，过滤单次网络抖动导致的误报；恢复则立即置回运行中。
-const TUNNEL_UNHEALTHY_THRESHOLD: u32 = 2;
+// 按隧道测试实际转发目标，限制同时探测数量，避免多台主机离线时产生握手风暴。
+const TUNNEL_MONITOR_TICK: Duration = Duration::from_secs(10);
+const TUNNEL_MONITOR_CONCURRENCY: usize = 4;
 // 辅助 SSH/SFTP 连接空闲多久后回收；访问越多常驻资源越多，用 TTL 给“复用性能 vs 常驻内存”划边界。
 const AUXILIARY_IDLE_TTL: Duration = Duration::from_secs(10 * 60);
 // 允许常驻的空闲辅助连接上限；超过此数时优先回收最久未使用者，保留少量热连接以复用握手。
@@ -292,7 +291,9 @@ use shell_runtime::{
 
 mod runtime_daemons;
 mod tunnel_lifecycle;
-use tunnel_lifecycle::{lock_tunnel_operations, start_tunnel_by_id};
+use tunnel_lifecycle::{
+    lock_manually_stopped_tunnels, lock_tunnel_operations, start_tunnel_by_id, stop_tunnel_by_id,
+};
 pub use runtime_daemons::{
     shutdown_app_backends, spawn_keepalive_daemon, spawn_tunnel_monitor,
 };
@@ -784,6 +785,7 @@ pub fn resize_terminal(
 
 #[tauri::command]
 pub fn list_tunnels(state: State<'_, AppState>) -> Result<Vec<TunnelRecord>, String> {
+    let _operation = lock_tunnel_operations(&state)?;
     Ok(state.storage.load_tunnels()?)
 }
 
@@ -892,22 +894,7 @@ pub fn start_tunnel(state: State<'_, AppState>, tunnel_id: String) -> Result<Tun
 
 #[tauri::command]
 pub fn close_tunnel(state: State<'_, AppState>, tunnel_id: String) -> Result<bool, String> {
-    let _operation = lock_tunnel_operations(&state)?;
-    // 先把 remove 结果落到 let，让判据里的 tunnels 锁在分号处释放，
-    // 避免块内 cleanup_unused_tunnel_ssh_pool 再次 lock_tunnels() 造成同锁重入死锁。
-    let removed_runtime = lock_tunnels(&state)?.remove(&tunnel_id);
-    if let Some(runtime) = removed_runtime {
-        runtime.stop_flag.store(true, Ordering::Relaxed);
-        cleanup_unused_tunnel_ssh_pool(&state, &runtime.connection_id)?;
-    }
-
-    let mut tunnels = state.storage.load_tunnels()?;
-    for tunnel in &mut tunnels {
-        if tunnel.id == tunnel_id {
-            tunnel.status = "stopped".into();
-        }
-    }
-    state.storage.save_tunnels(&tunnels)?;
+    stop_tunnel_by_id(&state, &tunnel_id)?;
     Ok(true)
 }
 
@@ -924,6 +911,7 @@ pub fn delete_tunnel(state: State<'_, AppState>, tunnel_id: String) -> Result<bo
     let mut tunnels = state.storage.load_tunnels()?;
     tunnels.retain(|item| item.id != tunnel_id);
     state.storage.save_tunnels(&tunnels)?;
+    lock_manually_stopped_tunnels(&state)?.remove(&tunnel_id);
     Ok(true)
 }
 
@@ -1076,6 +1064,5 @@ pub(crate) use ssh_sessions::{
     with_runtime_detail_session,
     auxiliary_sftp,
     auxiliary_identity_maps,
-    ssh_socket_error_code,
     spawn_shell_thread,
 };

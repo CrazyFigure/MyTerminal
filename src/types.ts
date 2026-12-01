@@ -505,8 +505,8 @@ export interface TunnelRecord {
   localPort: number;
   remoteHost: string;
   remotePort: number;
-  /** running=监听中；error=启动失败或后台监控探测到底层连接断开；stopped=尚未启动或已手动停止。 */
-  status: 'running' | 'stopped' | 'stub' | 'error';
+  /** checking=等待首次检查，running=目标可达，unreachable=目标不可达且将重试，error=启动失败。 */
+  status: 'checking' | 'running' | 'unreachable' | 'stopped' | 'stub' | 'error';
 }
 
 export interface TunnelOpenRequest {

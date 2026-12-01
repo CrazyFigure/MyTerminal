@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ssh2::{Channel, ExtendedData, Session, Sftp};
+use ssh2::{Channel, ErrorCode, ExtendedData, Session, Sftp};
 use tauri::{Emitter, Manager};
 
 use crate::{
@@ -663,21 +663,14 @@ pub(crate) fn spawn_shell_thread(
                     Err(error) if is_transient_transport_read_error(&error) && !channel.eof() => {
                         transient_read_errors += 1;
                         let socket_error_code = ssh_socket_error_code(&ssh_session);
-                        // so_error=0 时通常只是 libssh2 非阻塞读暂无数据，按 WouldBlock 处理，避免增加输入延迟。
-                        if socket_error_code == Some(0) {
-                            transient_read_errors = 0;
-                            transient_error_started_at = None;
-                            break;
-                        }
-
                         read_transport_error = true;
                         let started_at =
                             transient_error_started_at.get_or_insert_with(Instant::now);
                         let socket_hint = socket_error_code
                             .map(|code| format!("so_error={code}"))
                             .unwrap_or_else(|| ssh_socket_error_hint(&ssh_session));
-                        // 非 0 socket 错误代表底层连接已异常，直接结束；无法读取 socket 状态时仍给短暂重试窗口。
-                        if socket_error_code.is_some()
+                        // SO_ERROR 会被读取后清零。非零立即断开，连续的传输错误也必须在重试窗口后退出。
+                        if socket_error_code.is_some_and(|code| code != 0)
                             || started_at.elapsed() > Duration::from_secs(5)
                         {
                             eprintln!("[SSH-DIAG] transport read failed: count={transient_read_errors}, elapsed={:?}, last_error={error:?}, {socket_hint}", started_at.elapsed());
@@ -762,24 +755,21 @@ pub(crate) fn spawn_shell_thread(
                 }
             }
 
-            // 交互会话长时间无输出时主动发送 SSH keepalive，不向终端写入可见内容。
-            // 间隔完全由用户设置驱动（0=关闭）；发送后顺带检查底层 socket 错误码，及时发现静默断开（半开 TCP）。
-            // 因此断连检测速度 = 保活间隔：调小则更快发现掉线，关闭（0）则不做主动探测（RST/正常关闭仍由读循环即时捕获）。
+            // 按设置发送协议保活（0=关闭），同时用发送结果和 socket 错误识别已失效的连接。
             let keepalive_secs = keepalive_interval_sec.load(Ordering::Relaxed);
             if keepalive_secs > 0
                 && last_keepalive_at.elapsed() >= Duration::from_secs(keepalive_secs)
             {
-                // keepalive_send 在非阻塞模式下可能返回 WouldBlock 等瞬时错误，不能据此判定断连；
-                // 它只负责驱动一次协议流量，真正的存活判定交给底层 socket 错误码（与 transport 错误处理一致）。
-                let _ = ssh_session.keepalive_send();
+                let send_failed = ssh_session
+                    .keepalive_send()
+                    .is_err_and(|error| error.code() != ErrorCode::Session(-37));
                 last_keepalive_at = Instant::now();
-                if let Some(code) = ssh_socket_error_code(&ssh_session) {
-                    if code != 0 {
-                        eprintln!("[SSH-DIAG] keepalive detected dead socket: so_error={code}");
-                        queue_session_status(&output_queue, &app_handle, &session_id, "error");
-                        let _ = channel.close();
-                        return;
-                    }
+                let socket_error = ssh_socket_error_code(&ssh_session);
+                if send_failed || socket_error.is_some_and(|code| code != 0) {
+                    eprintln!("[SSH-DIAG] keepalive failed: send_failed={send_failed}, so_error={socket_error:?}");
+                    queue_session_status(&output_queue, &app_handle, &session_id, "error");
+                    let _ = channel.close();
+                    return;
                 }
             }
 
