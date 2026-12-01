@@ -57,6 +57,8 @@ jobs:
           releaseBody: ${{ steps.release_notes.outputs.body }}
           releaseDraft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
+          # NSIS 下载偶发校验失败时重试构建，每次仍由 Tauri 校验下载内容。
+          retryAttempts: '2'
           # 使用 action.yml 支持的资产命名参数，让 Release 附件名称稳定可识别。
           assetNamePattern: MyTerminal_[version]_[platform]_[arch][setup][ext]
 
