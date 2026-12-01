@@ -186,6 +186,42 @@ pub(super) fn default_remote_path() -> String {
     "/myterminal".into()
 }
 
+pub const DEFAULT_WEBDAV_AUTO_SYNC_INTERVAL_MINUTES: u32 = 60;
+pub const MIN_WEBDAV_AUTO_SYNC_INTERVAL_MINUTES: u32 = 1;
+pub const MAX_WEBDAV_AUTO_SYNC_INTERVAL_MINUTES: u32 = 10_080;
+pub const DEFAULT_WEBDAV_MAX_BACKUPS: u32 = 10;
+pub const MIN_WEBDAV_MAX_BACKUPS: u32 = 1;
+pub const MAX_WEBDAV_MAX_BACKUPS: u32 = 1_000;
+
+// 定时同步间隔默认 60 分钟；非法或非正数输入统一回落默认值并限制在 1~10080 分钟。
+pub(super) fn default_webdav_auto_sync_interval_minutes() -> u32 {
+    DEFAULT_WEBDAV_AUTO_SYNC_INTERVAL_MINUTES
+}
+
+// 远端配置备份默认保留最近 10 份；非法或非正数输入回落默认值并限制在 1~1000 份。
+pub(super) fn default_webdav_max_backups() -> u32 {
+    DEFAULT_WEBDAV_MAX_BACKUPS
+}
+
+pub fn normalize_webdav_auto_sync_interval_minutes(value: u32) -> u32 {
+    if value == 0 {
+        DEFAULT_WEBDAV_AUTO_SYNC_INTERVAL_MINUTES
+    } else {
+        value.clamp(
+            MIN_WEBDAV_AUTO_SYNC_INTERVAL_MINUTES,
+            MAX_WEBDAV_AUTO_SYNC_INTERVAL_MINUTES,
+        )
+    }
+}
+
+pub fn normalize_webdav_max_backups(value: u32) -> u32 {
+    if value == 0 {
+        DEFAULT_WEBDAV_MAX_BACKUPS
+    } else {
+        value.clamp(MIN_WEBDAV_MAX_BACKUPS, MAX_WEBDAV_MAX_BACKUPS)
+    }
+}
+
 pub(super) fn default_remote_settings_path() -> String {
     "/myterminal".into()
 }
@@ -248,12 +284,32 @@ pub struct WebDavSettings {
     /// 远程同步目录，合并后只保留一个路径。
     #[serde(default = "default_remote_path")]
     pub remote_path: String,
+    /// 是否开启 WebDAV 定时自动同步；默认关闭。
+    #[serde(default)]
+    pub auto_sync_enabled: bool,
+    /// 定时同步间隔（分钟），开启后默认 60 分钟。
+    #[serde(default = "default_webdav_auto_sync_interval_minutes")]
+    pub auto_sync_interval_minutes: u32,
+    /// 远端最多保留最近的配置备份份数（超出后删除更早备份），默认 10 份。
+    #[serde(default = "default_webdav_max_backups")]
+    pub max_backups: u32,
     /// 旧字段保留反序列化兼容，已有配置文件中仍包含此字段。
     #[serde(default = "default_remote_settings_path", skip_serializing)]
     pub remote_settings_path: String,
     /// 旧字段保留反序列化兼容，已有配置文件中仍包含此字段。
     #[serde(default = "default_remote_connections_path", skip_serializing)]
     pub remote_connections_path: String,
+}
+
+impl WebDavSettings {
+    /// 规范化定时同步间隔与保留份数，确保配置边界统一有效。
+    pub fn normalized(&self) -> Self {
+        let mut next = self.clone();
+        next.auto_sync_interval_minutes =
+            normalize_webdav_auto_sync_interval_minutes(self.auto_sync_interval_minutes);
+        next.max_backups = normalize_webdav_max_backups(self.max_backups);
+        next
+    }
 }
 
 impl Default for WebDavSettings {
@@ -264,6 +320,9 @@ impl Default for WebDavSettings {
             password: String::new(),
             sync_passphrase: String::new(),
             remote_path: "/myterminal".into(),
+            auto_sync_enabled: false,
+            auto_sync_interval_minutes: default_webdav_auto_sync_interval_minutes(),
+            max_backups: default_webdav_max_backups(),
             remote_settings_path: String::new(),
             remote_connections_path: String::new(),
         }

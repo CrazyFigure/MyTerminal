@@ -348,11 +348,23 @@ impl std::fmt::Debug for AuxiliarySshSession {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct WebDavAutoSyncTrigger {
+    /// 每次保存设置、导入恢复配置或应用退出时递增，唤醒定时同步线程重新评估状态。
+    pub revision: u64,
+    /// 每次手动全量上传成功后递增，重置下一次自动同步倒计时。
+    pub manual_sync_revision: u64,
+}
+
 #[derive(Debug)]
 pub struct AppState {
     pub storage: StorageService,
     pub crypto: CryptoService,
     pub webdav: WebDavService,
+    /// 串行化 WebDAV 全量配置上传、恢复导入与备份清理，避免与定时同步并发冲突。
+    pub webdav_sync_mutex: tauri::async_runtime::Mutex<()>,
+    /// WebDAV 定时同步守护线程条件变量。
+    pub webdav_auto_sync_notify: Arc<(Mutex<WebDavAutoSyncTrigger>, Condvar)>,
     pub agent_bridge: AgentBridgeRuntime,
     /// 内置 Agent 的对话运行时：登记进行中的对话并提供取消能力。
     pub agent_chat: AgentChatRuntime,
@@ -414,6 +426,11 @@ impl AppState {
             storage,
             crypto,
             webdav: WebDavService::new(),
+            webdav_sync_mutex: tauri::async_runtime::Mutex::new(()),
+            webdav_auto_sync_notify: Arc::new((
+                Mutex::new(WebDavAutoSyncTrigger::default()),
+                Condvar::new(),
+            )),
             agent_bridge: AgentBridgeRuntime::new(),
             agent_chat: AgentChatRuntime::new(),
             sessions: Mutex::new(HashMap::new()),

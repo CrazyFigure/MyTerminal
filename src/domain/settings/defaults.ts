@@ -1,6 +1,10 @@
 /* 本模块从 Store 中按业务边界提取；领域规则不得依赖 Zustand，应用服务只暴露稳定操作。 */
 import type { AppSettings, LocalTerminalSettings } from '../../types';
 import { defaultTerminalCommandInputLightColor } from './commandInputColor';
+import {
+  DEFAULT_WEBDAV_AUTO_SYNC_INTERVAL_MINUTES,
+  DEFAULT_WEBDAV_MAX_BACKUPS,
+} from './webdav';
 
 export const defaultSettings: AppSettings = {
   uiLanguage: 'zh-CN',
@@ -54,6 +58,9 @@ export const defaultSettings: AppSettings = {
     password: '',
     syncPassphrase: '',
     remotePath: '/myterminal',
+    autoSyncEnabled: false,
+    autoSyncIntervalMinutes: DEFAULT_WEBDAV_AUTO_SYNC_INTERVAL_MINUTES,
+    maxBackups: DEFAULT_WEBDAV_MAX_BACKUPS,
   },
   agentBridge: {
     enabled: false,

@@ -69,6 +69,20 @@ export interface WebDavSettings {
   password: string;
   syncPassphrase: string;
   remotePath: string;
+  /** 是否开启定时自动同步；默认关闭。 */
+  autoSyncEnabled: boolean;
+  /** 定时同步间隔时间（分钟），默认 60 分钟。 */
+  autoSyncIntervalMinutes: number;
+  /** 远端最多保留最近备份份数（多的删掉更早的），默认 10 份。 */
+  maxBackups: number;
+}
+
+/** 后端定时同步完成或异常时向前端推送的状态事件载荷。 */
+export interface WebDavAutoSyncStatusEvent {
+  status: 'success' | 'warning' | 'error';
+  remotePath?: string;
+  prunedCount?: number;
+  message?: string;
 }
 
 export interface AgentBridgeSettings {

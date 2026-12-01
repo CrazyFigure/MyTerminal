@@ -58,6 +58,9 @@ export const mockSettings: AppSettings = {
     password: "",
     syncPassphrase: "",
     remotePath: "/myterminal",
+    autoSyncEnabled: false,
+    autoSyncIntervalMinutes: 60,
+    maxBackups: 10,
   },
   agentBridge: {
     enabled: false,

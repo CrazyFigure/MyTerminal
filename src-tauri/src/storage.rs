@@ -379,6 +379,11 @@ impl StorageService {
                 } else {
                     stored.webdav_remote_path
                 },
+                auto_sync_enabled: stored.webdav_auto_sync_enabled,
+                auto_sync_interval_minutes: crate::models::normalize_webdav_auto_sync_interval_minutes(
+                    stored.webdav_auto_sync_interval_minutes,
+                ),
+                max_backups: crate::models::normalize_webdav_max_backups(stored.webdav_max_backups),
                 remote_settings_path: String::new(),
                 remote_connections_path: String::new(),
             },
@@ -440,6 +445,14 @@ impl StorageService {
             webdav_username: settings.webdav.username.clone(),
             webdav_password_encrypted: crypto.encrypt_local(&settings.webdav.password)?,
             webdav_remote_path: settings.webdav.remote_path.clone(),
+            webdav_auto_sync_enabled: settings.webdav.auto_sync_enabled,
+            webdav_auto_sync_interval_minutes:
+                crate::models::normalize_webdav_auto_sync_interval_minutes(
+                    settings.webdav.auto_sync_interval_minutes,
+                ),
+            webdav_max_backups: crate::models::normalize_webdav_max_backups(
+                settings.webdav.max_backups,
+            ),
             webdav_remote_settings_path: String::new(),
             webdav_remote_connections_path: String::new(),
         };
@@ -877,6 +890,39 @@ mod app_settings_tests {
                 .terminal_right_click_behavior,
             "paste"
         );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn webdav_auto_sync_settings_default_persist_and_normalize() {
+        let directory =
+            std::env::temp_dir().join(format!("myterminal-webdav-sync-{}", uuid::Uuid::new_v4()));
+        let storage = StorageService::new(directory.clone()).unwrap();
+        let crypto = CryptoService::new(storage.key_path()).unwrap();
+
+        // 模拟缺少定时同步字段的旧设置文件，加载时应填充默认值（关闭、60 分钟、保留 10 份）。
+        let legacy = json!({
+            "webdav_base_url": "https://dav.example.com",
+            "webdav_remote_path": "/myterminal"
+        });
+        storage.write_json(&storage.settings_file_path(), &legacy).unwrap();
+
+        let mut settings = storage.load_settings(&crypto).unwrap();
+        assert!(!settings.webdav.auto_sync_enabled);
+        assert_eq!(settings.webdav.auto_sync_interval_minutes, 60);
+        assert_eq!(settings.webdav.max_backups, 10);
+
+        // 保存越界值时应归一化到合法区间，正常值原样持久化。
+        settings.webdav.auto_sync_enabled = true;
+        settings.webdav.auto_sync_interval_minutes = 0;
+        settings.webdav.max_backups = 5000;
+        storage.save_settings(&settings, &crypto).unwrap();
+
+        let reloaded = storage.load_settings(&crypto).unwrap();
+        assert!(reloaded.webdav.auto_sync_enabled);
+        assert_eq!(reloaded.webdav.auto_sync_interval_minutes, 60);
+        assert_eq!(reloaded.webdav.max_backups, 1000);
 
         fs::remove_dir_all(directory).unwrap();
     }

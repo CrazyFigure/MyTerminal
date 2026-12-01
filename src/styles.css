@@ -2983,6 +2983,16 @@ select:disabled {
   flex-wrap: wrap;
 }
 
+.form-grid .sync-auto-sync-toggle {
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--app-row-border);
+}
+
+.form-grid label.is-disabled > span {
+  opacity: 0.6;
+}
+
 .connection-manager-layout {
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);

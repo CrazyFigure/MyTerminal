@@ -1,18 +1,149 @@
 //! 本地配置导入导出与 WebDAV 同步命令。
 //! 该模块复用父模块的运行时停止和状态重载流程，保证恢复配置时的既有行为不变。
 
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, sync::atomic::Ordering};
 
 use chrono::Utc;
-use tauri::State;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
 
 use crate::{
     error::AppError,
-    models::{AppSettings, BootstrapState, ConnectionProfile, LocalConfigBundle, WebDavSettings},
+    models::{
+        normalize_webdav_max_backups, AppSettings, BootstrapState, ConnectionProfile,
+        LocalConfigBundle, WebDavSettings,
+    },
     state::AppState,
 };
 
 use super::{bootstrap_from_storage, lock_tunnel_operations, stop_all_runtimes};
+
+const WEBDAV_AUTO_SYNC_STATUS_EVENT: &str = "webdav-auto-sync-status";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WebDavAutoSyncStatusEvent {
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pruned_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+struct WebDavUploadOutcome {
+    remote_path: String,
+    pruned_count: usize,
+    prune_error: Option<String>,
+}
+
+/// 唤醒 WebDAV 定时同步守护线程，使其重新读取配置或响应退出信号。
+pub(crate) fn notify_webdav_auto_sync_config_changed(state: &AppState) {
+    let (lock, cvar) = &*state.webdav_auto_sync_notify;
+    if let Ok(mut trigger) = lock.lock() {
+        trigger.revision = trigger.revision.saturating_add(1);
+        cvar.notify_all();
+    }
+}
+
+/// 手动全量上传成功后通知定时同步线程重置下一次同步倒计时。
+fn notify_webdav_auto_sync_manual_upload(state: &AppState) {
+    let (lock, cvar) = &*state.webdav_auto_sync_notify;
+    if let Ok(mut trigger) = lock.lock() {
+        trigger.revision = trigger.revision.saturating_add(1);
+        trigger.manual_sync_revision = trigger.manual_sync_revision.saturating_add(1);
+        cvar.notify_all();
+    }
+}
+
+/// 打包本地配置并上传到 WebDAV；调用前必须先持有 `state.webdav_sync_mutex`。
+/// 若定时同步已启用，则同步完成后按保留份数清理更早的全量备份。
+async fn perform_webdav_config_upload(state: &AppState) -> Result<WebDavUploadOutcome, AppError> {
+    let settings = state.storage.load_settings(&state.crypto)?;
+    let connections = state.storage.load_connections(&state.crypto)?;
+    let history = state.storage.load_history()?;
+    let tunnels = state.storage.load_tunnels()?;
+    let bundle = LocalConfigBundle {
+        schema_version: 1,
+        exported_at: Utc::now().to_rfc3339(),
+        settings: settings.clone(),
+        connections,
+        history,
+        tunnels,
+        // AI 端点含明文 API Key，与 WebDAV 密码一样随配置包明文上传。
+        agent_providers: Some(state.storage.load_agent_providers(&state.crypto)?),
+    };
+    let remote_path = state
+        .webdav
+        .upload_config_bundle(&settings.webdav, &bundle)
+        .await?;
+
+    let mut pruned_count = 0usize;
+    let mut prune_error = None;
+    if settings.webdav.auto_sync_enabled {
+        let keep_count = normalize_webdav_max_backups(settings.webdav.max_backups) as usize;
+        let just_uploaded = remote_path.rsplit('/').next();
+        match state
+            .webdav
+            .prune_old_config_backups(&settings.webdav, keep_count, just_uploaded)
+            .await
+        {
+            Ok(deleted) => pruned_count = deleted.len(),
+            Err(error) => prune_error = Some(error.to_string()),
+        }
+    }
+
+    Ok(WebDavUploadOutcome {
+        remote_path,
+        pruned_count,
+        prune_error,
+    })
+}
+
+/// 由后台定时同步守护线程调用：不阻塞手动操作，若已有同步在进行中则跳过本轮。
+pub(crate) async fn run_scheduled_webdav_sync(app_handle: &AppHandle, state: &AppState) {
+    let Ok(_sync_guard) = state.webdav_sync_mutex.try_lock() else {
+        return;
+    };
+    if state.is_shutting_down.load(Ordering::Relaxed) {
+        return;
+    }
+
+    let Ok(settings) = state.storage.load_settings(&state.crypto) else {
+        return;
+    };
+    if !settings.webdav.auto_sync_enabled || settings.webdav.base_url.trim().is_empty() {
+        return;
+    }
+
+    let payload = match perform_webdav_config_upload(state).await {
+        Ok(outcome) => {
+            if let Some(error) = outcome.prune_error {
+                WebDavAutoSyncStatusEvent {
+                    status: "warning",
+                    remote_path: Some(outcome.remote_path),
+                    pruned_count: Some(outcome.pruned_count),
+                    message: Some(error),
+                }
+            } else {
+                WebDavAutoSyncStatusEvent {
+                    status: "success",
+                    remote_path: Some(outcome.remote_path),
+                    pruned_count: Some(outcome.pruned_count),
+                    message: None,
+                }
+            }
+        }
+        Err(error) => WebDavAutoSyncStatusEvent {
+            status: "error",
+            remote_path: None,
+            pruned_count: None,
+            message: Some(error.to_string()),
+        },
+    };
+    let _ = app_handle.emit(WEBDAV_AUTO_SYNC_STATUS_EVENT, payload);
+}
 
 #[tauri::command]
 // 本地配置导出写入用户选择的位置；空路径用于兼容旧调用，回落到默认导出目录。
@@ -49,10 +180,11 @@ pub fn export_local_config(
 }
 
 #[tauri::command]
-pub fn import_local_config(
+pub async fn import_local_config(
     state: State<'_, AppState>,
     content: String,
 ) -> Result<BootstrapState, String> {
+    let _sync_guard = state.webdav_sync_mutex.lock().await;
     let mut bundle: LocalConfigBundle = serde_json::from_str(&content).map_err(AppError::from)?;
     if bundle.schema_version > 1 {
         return Err(AppError::Validation(format!(
@@ -109,6 +241,7 @@ pub fn import_local_config(
             .save_agent_providers(&providers, &state.crypto)?;
     }
 
+    notify_webdav_auto_sync_config_changed(&state);
     Ok(bootstrap_from_storage(&state)?)
 }
 
@@ -198,26 +331,25 @@ pub async fn download_connections_from_webdav(
 
 #[tauri::command]
 /// 合并上传所有配置到 WebDAV，与本地导出使用相同的 LocalConfigBundle 结构。
-pub async fn upload_config_to_webdav(state: State<'_, AppState>) -> Result<String, String> {
-    let settings = state.storage.load_settings(&state.crypto)?;
-    let connections = state.storage.load_connections(&state.crypto)?;
-    let history = state.storage.load_history()?;
-    let tunnels = state.storage.load_tunnels()?;
-    let bundle = LocalConfigBundle {
-        schema_version: 1,
-        exported_at: Utc::now().to_rfc3339(),
-        settings: settings.clone(),
-        connections,
-        history,
-        tunnels,
-        // AI 端点含明文 API Key，与 WebDAV 密码一样随配置包明文上传。
-        agent_providers: Some(state.storage.load_agent_providers(&state.crypto)?),
-    };
-    let remote_path = state
-        .webdav
-        .upload_config_bundle(&settings.webdav, &bundle)
-        .await?;
-    Ok(remote_path)
+pub async fn upload_config_to_webdav(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let _sync_guard = state.webdav_sync_mutex.lock().await;
+    let outcome = perform_webdav_config_upload(&state).await?;
+    notify_webdav_auto_sync_manual_upload(&state);
+    if let Some(error) = outcome.prune_error {
+        let _ = app_handle.emit(
+            WEBDAV_AUTO_SYNC_STATUS_EVENT,
+            WebDavAutoSyncStatusEvent {
+                status: "warning",
+                remote_path: Some(outcome.remote_path.clone()),
+                pruned_count: Some(outcome.pruned_count),
+                message: Some(error),
+            },
+        );
+    }
+    Ok(outcome.remote_path)
 }
 
 #[tauri::command]
@@ -236,6 +368,7 @@ pub async fn download_config_from_webdav(
     state: State<'_, AppState>,
     remote_path: String,
 ) -> Result<BootstrapState, String> {
+    let _sync_guard = state.webdav_sync_mutex.lock().await;
     let current_settings = state.storage.load_settings(&state.crypto)?;
     let filename = remote_path.rsplit('/').next().unwrap_or(&remote_path);
 
@@ -301,6 +434,7 @@ pub async fn download_config_from_webdav(
                 .save_agent_providers(&providers, &state.crypto)?;
         }
 
+        notify_webdav_auto_sync_config_changed(&state);
         return Ok(bootstrap_from_storage(&state)?);
     }
 
@@ -337,5 +471,6 @@ pub async fn download_config_from_webdav(
         );
     }
 
+    notify_webdav_auto_sync_config_changed(&state);
     Ok(bootstrap_from_storage(&state)?)
 }

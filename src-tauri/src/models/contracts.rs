@@ -278,6 +278,12 @@ pub struct StoredAppSettings {
     pub webdav_password_encrypted: String,
     #[serde(default = "default_remote_path")]
     pub webdav_remote_path: String,
+    #[serde(default)]
+    pub webdav_auto_sync_enabled: bool,
+    #[serde(default = "default_webdav_auto_sync_interval_minutes")]
+    pub webdav_auto_sync_interval_minutes: u32,
+    #[serde(default = "default_webdav_max_backups")]
+    pub webdav_max_backups: u32,
     /// 旧字段保留反序列化兼容，已有配置文件中仍包含此字段。
     #[serde(default = "default_remote_settings_path", skip_serializing)]
     pub webdav_remote_settings_path: String,

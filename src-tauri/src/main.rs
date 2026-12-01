@@ -231,6 +231,8 @@ fn main() {
             commands::spawn_keepalive_daemon(app.handle().clone());
             // 启动隧道健康监控线程，定时验证转发目标并把状态变化通知前端。
             commands::spawn_tunnel_monitor(app.handle().clone());
+            // 启动 WebDAV 定时同步守护线程，按配置间隔自动备份并保留最近份数。
+            commands::spawn_webdav_auto_sync_daemon(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {

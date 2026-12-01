@@ -419,10 +419,38 @@ export default function App() {
         dispose();
       }
     }).catch(() => undefined);
+    let unlistenWebdavAutoSync: (() => void) | undefined;
+    // 监听后端定时同步完成/异常事件，更新底部状态栏提示而不弹窗打扰当前终端操作。
+    void backend.listenWebdavAutoSyncStatus((event) => {
+      if (!mounted) {
+        return;
+      }
+      if (event.status === 'success') {
+        const prunedCount = event.prunedCount ?? 0;
+        setStatusMessage(
+          prunedCount > 0
+            ? t('statusWebdavAutoSyncPruned', { count: prunedCount })
+            : t('statusWebdavAutoSyncSucceeded'),
+        );
+        return;
+      }
+      if (event.status === 'warning') {
+        setStatusMessage(t('statusWebdavAutoSyncPruneWarning', { reason: event.message ?? '' }));
+        return;
+      }
+      setStatusMessage(t('statusWebdavAutoSyncFailed', { reason: event.message ?? '' }));
+    }).then((dispose) => {
+      if (mounted) {
+        unlistenWebdavAutoSync = dispose;
+      } else {
+        dispose();
+      }
+    }).catch(() => undefined);
     return () => {
       mounted = false;
       unlistenProgress?.();
       unlistenDragState?.();
+      unlistenWebdavAutoSync?.();
     };
   }, [finishExternalTransferProgress, reportTransferProgress, setStatusMessage, startExternalTransferProgress, t]);
 

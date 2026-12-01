@@ -1,9 +1,82 @@
 use std::sync::Mutex;
 
-use crate::state::RuntimeOverviewMonitorControl;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+
+use crate::{
+    models::{normalize_webdav_auto_sync_interval_minutes, WebDavSettings},
+    state::RuntimeOverviewMonitorControl,
+};
 
 use super::tunnel_lifecycle::{is_current_tunnel_runtime, recover_tunnel_listener};
 use super::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WebDavScheduleKey {
+    enabled: bool,
+    interval_minutes: u32,
+    base_url: String,
+    username: String,
+    password: String,
+    remote_path: String,
+}
+
+impl WebDavScheduleKey {
+    fn from_settings(webdav: &WebDavSettings) -> Self {
+        Self {
+            enabled: webdav.auto_sync_enabled && !webdav.base_url.trim().is_empty(),
+            interval_minutes: normalize_webdav_auto_sync_interval_minutes(
+                webdav.auto_sync_interval_minutes,
+            ),
+            base_url: webdav.base_url.trim().to_string(),
+            username: webdav.username.clone(),
+            password: webdav.password.clone(),
+            remote_path: webdav.remote_path.trim().to_string(),
+        }
+    }
+}
+
+/// WebDAV 定时同步周期调度状态机：只有开关变化、周期变化、端点变化或手动上传后才重置倒计时，
+/// 修改无关设置（如字体、保留份数）时保留当前已累计的等待进度。
+#[derive(Debug, Default)]
+struct WebDavAutoSyncScheduler {
+    last_key: Option<WebDavScheduleKey>,
+    last_manual_sync_revision: u64,
+    next_sync_at: Option<DateTime<Utc>>,
+}
+
+impl WebDavAutoSyncScheduler {
+    fn update(
+        &mut self,
+        webdav: &WebDavSettings,
+        manual_sync_revision: u64,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        let key = WebDavScheduleKey::from_settings(webdav);
+        if !key.enabled {
+            self.last_key = Some(key);
+            self.last_manual_sync_revision = manual_sync_revision;
+            self.next_sync_at = None;
+            return None;
+        }
+
+        let should_reset = self.next_sync_at.is_none()
+            || self.last_key.as_ref() != Some(&key)
+            || self.last_manual_sync_revision != manual_sync_revision;
+        if should_reset {
+            self.next_sync_at =
+                Some(now + ChronoDuration::minutes(i64::from(key.interval_minutes)));
+        }
+
+        self.last_key = Some(key);
+        self.last_manual_sync_revision = manual_sync_revision;
+        self.next_sync_at
+    }
+
+    fn schedule_next(&mut self, interval_minutes: u32, now: DateTime<Utc>) {
+        let normalized = normalize_webdav_auto_sync_interval_minutes(interval_minutes);
+        self.next_sync_at = Some(now + ChronoDuration::minutes(i64::from(normalized)));
+    }
+}
 
 pub(super) fn stop_all_runtimes(state: &AppState) -> Result<(), AppError> {
     let mut sessions = lock_sessions(state)?;
@@ -223,8 +296,95 @@ fn update_tunnel_health(
     }
 }
 
+/// 后台 WebDAV 定时同步守护线程：按设定间隔自动上传配置包并清理超出保留份数的更早备份；
+/// 未开启定时同步或未配置地址时零 CPU 休眠，保存设置或应用退出时立即唤醒重评估。
+pub fn spawn_webdav_auto_sync_daemon(app_handle: tauri::AppHandle) {
+    const MAX_WAIT_CHUNK: Duration = Duration::from_secs(30);
+
+    thread::spawn(move || {
+        let mut scheduler = WebDavAutoSyncScheduler::default();
+
+        loop {
+            let state = app_handle.state::<AppState>();
+            if state.is_shutting_down.load(Ordering::Relaxed) {
+                return;
+            }
+
+            let (revision, manual_sync_revision) = {
+                let (lock, _) = &*state.webdav_auto_sync_notify;
+                match lock.lock() {
+                    Ok(guard) => (guard.revision, guard.manual_sync_revision),
+                    Err(_) => (0, 0),
+                }
+            };
+
+            let Ok(settings) = state.storage.load_settings(&state.crypto) else {
+                let (lock, cvar) = &*state.webdav_auto_sync_notify;
+                if let Ok(guard) = lock.lock() {
+                    if guard.revision == revision && !state.is_shutting_down.load(Ordering::Relaxed)
+                    {
+                        let _ = cvar.wait_timeout(guard, MAX_WAIT_CHUNK);
+                    }
+                }
+                continue;
+            };
+
+            let next_sync_at =
+                scheduler.update(&settings.webdav, manual_sync_revision, Utc::now());
+
+            match next_sync_at {
+                None => {
+                    let (lock, cvar) = &*state.webdav_auto_sync_notify;
+                    if let Ok(mut guard) = lock.lock() {
+                        while guard.revision == revision
+                            && !state.is_shutting_down.load(Ordering::Relaxed)
+                        {
+                            let Ok(next_guard) = cvar.wait(guard) else {
+                                return;
+                            };
+                            guard = next_guard;
+                        }
+                    }
+                }
+                Some(target_time) => {
+                    let now = Utc::now();
+                    if now < target_time {
+                        let remaining = (target_time - now).to_std().unwrap_or(Duration::ZERO);
+                        let wait_for = remaining.min(MAX_WAIT_CHUNK);
+                        let (lock, cvar) = &*state.webdav_auto_sync_notify;
+                        if let Ok(guard) = lock.lock() {
+                            if guard.revision == revision
+                                && !state.is_shutting_down.load(Ordering::Relaxed)
+                            {
+                                let _ = cvar.wait_timeout(guard, wait_for);
+                            }
+                        }
+                        continue;
+                    }
+
+                    // 到点后执行一次同步；完成后基于当前最新间隔安排下一次，不补跑积压任务。
+                    tauri::async_runtime::block_on(
+                        super::config_sync::run_scheduled_webdav_sync(&app_handle, &state),
+                    );
+                    if state.is_shutting_down.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let interval = state
+                        .storage
+                        .load_settings(&state.crypto)
+                        .map(|latest| latest.webdav.auto_sync_interval_minutes)
+                        .unwrap_or(settings.webdav.auto_sync_interval_minutes);
+                    scheduler.schedule_next(interval, Utc::now());
+                }
+            }
+        }
+    });
+}
+
 pub fn shutdown_app_backends(state: &AppState) -> Result<(), AppError> {
     // 退出只清理 MyTerminal 自己的 SSH、隧道与 Broker；stdio MCP 属于 Codex 等客户端进程，必须跨 GUI 重启保留。
+    // 唤醒定时同步守护线程，确保其尽快检查到 is_shutting_down 并退出。
+    super::config_sync::notify_webdav_auto_sync_config_changed(state);
     let mut first_error: Option<AppError> = None;
     if let Err(error) = stop_all_runtimes(state) {
         first_error = Some(error);
@@ -238,5 +398,59 @@ pub fn shutdown_app_backends(state: &AppState) -> Result<(), AppError> {
         Err(error)
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod webdav_auto_sync_scheduler_tests {
+    use super::WebDavAutoSyncScheduler;
+    use crate::models::WebDavSettings;
+    use chrono::{Duration, TimeZone, Utc};
+
+    fn sample_webdav(enabled: bool, interval_minutes: u32) -> WebDavSettings {
+        WebDavSettings {
+            base_url: "https://dav.example.com".into(),
+            username: "user".into(),
+            password: "secret".into(),
+            sync_passphrase: String::new(),
+            remote_path: "/myterminal".into(),
+            auto_sync_enabled: enabled,
+            auto_sync_interval_minutes: interval_minutes,
+            max_backups: 10,
+            remote_settings_path: String::new(),
+            remote_connections_path: String::new(),
+        }
+    }
+
+    #[test]
+    fn preserves_schedule_on_unrelated_updates_and_resets_on_interval_or_manual_sync() {
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).unwrap();
+        let mut scheduler = WebDavAutoSyncScheduler::default();
+
+        // 关闭状态下不调度。
+        assert!(scheduler.update(&sample_webdav(false, 60), 0, t0).is_none());
+
+        // 打开后按 60 分钟调度。
+        let first_due = scheduler.update(&sample_webdav(true, 60), 0, t0).unwrap();
+        assert_eq!(first_due, t0 + Duration::minutes(60));
+
+        // 仅修改保留份数等无关参数时，不重置当前倒计时。
+        let t1 = t0 + Duration::minutes(20);
+        let mut modified_keep = sample_webdav(true, 60);
+        modified_keep.max_backups = 5;
+        assert_eq!(scheduler.update(&modified_keep, 0, t1), Some(first_due));
+
+        // 修改同步间隔后立即按新间隔重置周期。
+        let t2 = t0 + Duration::minutes(25);
+        let updated_due = scheduler.update(&sample_webdav(true, 15), 0, t2).unwrap();
+        assert_eq!(updated_due, t2 + Duration::minutes(15));
+
+        // 收到手动全量上传后重置周期。
+        let t3 = t2 + Duration::minutes(5);
+        let after_manual = scheduler.update(&sample_webdav(true, 15), 1, t3).unwrap();
+        assert_eq!(after_manual, t3 + Duration::minutes(15));
+
+        // 关闭后清空调度。
+        assert!(scheduler.update(&sample_webdav(false, 15), 1, t3).is_none());
     }
 }

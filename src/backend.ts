@@ -38,6 +38,7 @@ import type {
   TunnelRecord,
   TunnelUpdateRequest,
   UpdateCheckResult,
+  WebDavAutoSyncStatusEvent,
 } from './types';
 
 import {
@@ -419,6 +420,17 @@ export const backend = {
   },
   testWebdavConnection: (settings: AppSettings) =>
     call<boolean>('test_webdav_connection', { webdav: normalizeSettings(settings).webdav }, true),
+  // 后台 WebDAV 定时同步完成或异常时通过事件推送结果，由主视图更新底部状态栏。
+  listenWebdavAutoSyncStatus: (
+    handler: (event: WebDavAutoSyncStatusEvent) => void,
+  ): Promise<UnlistenFn> => {
+    if (!isTauriRuntime()) {
+      return Promise.resolve(() => undefined);
+    }
+    return listen<WebDavAutoSyncStatusEvent>('webdav-auto-sync-status', (event) =>
+      handler(event.payload),
+    );
+  },
   exportLocalConfig: (targetPath: string) =>
     call<string>('export_local_config', { targetPath }, targetPath || 'C:/Software/WorkSpace/MyTerminal/.myterminal-data/exports/myterminal-config-demo.json'),
   importLocalConfig: async (content: string) => {

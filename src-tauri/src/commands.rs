@@ -296,6 +296,7 @@ use tunnel_lifecycle::{
 };
 pub use runtime_daemons::{
     shutdown_app_backends, spawn_keepalive_daemon, spawn_tunnel_monitor,
+    spawn_webdav_auto_sync_daemon,
 };
 use runtime_daemons::stop_all_runtimes;
 
@@ -340,14 +341,17 @@ pub fn bootstrap_state(
 pub fn save_app_settings(
     app_handle: AppHandle,
     state: State<'_, AppState>,
-    settings: AppSettings,
+    mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    settings.webdav = settings.webdav.normalized();
     agent_bridge::set_app_handle(&state.agent_bridge, app_handle)?;
     state.storage.save_settings(&settings, &state.crypto)?;
     // 保活间隔热更新：后台守护线程和交互终端下一轮即读到新值，无需重连会话。
     state
         .ssh_keepalive_interval_sec
         .store(settings.ssh_keepalive_interval_sec as u64, Ordering::Relaxed);
+    // 通知 WebDAV 定时同步守护线程重新读取最新开关与间隔配置。
+    config_sync::notify_webdav_auto_sync_config_changed(&state);
     agent_bridge::sync_server(
         &state.agent_bridge,
         &state.storage,

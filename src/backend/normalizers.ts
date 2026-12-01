@@ -15,6 +15,7 @@ import {
 } from '../domain/settings/localTerminal';
 import { normalizeTerminalCommandInputColor } from '../domain/settings/commandInputColor';
 import { defaultSettings } from '../domain/settings/defaults';
+import { normalizeWebDavSettings } from '../domain/settings/webdav';
 
 export const isTauriRuntime = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -285,13 +286,7 @@ export const normalizeSettings = (settings: AppSettings): AppSettings => ({
     new Set((settings.connectionOrder ?? []).filter(Boolean)),
   ),
   quickCommands: settings.quickCommands ?? [],
-  webdav: {
-    baseUrl: settings.webdav?.baseUrl ?? "",
-    username: settings.webdav?.username ?? "",
-    password: settings.webdav?.password ?? "",
-    syncPassphrase: settings.webdav?.syncPassphrase ?? "",
-    remotePath: settings.webdav?.remotePath ?? "/myterminal",
-  },
+  webdav: normalizeWebDavSettings(settings.webdav),
   agentBridge: {
     enabled: Boolean(settings.agentBridge?.enabled),
     autoExecute: Boolean(settings.agentBridge?.autoExecute),
