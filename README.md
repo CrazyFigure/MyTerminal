@@ -87,7 +87,13 @@ Windows 环境要求、从源码运行、检查命令与打包安装包均见 [S
 
 ## Star 走势
 
-[![Star 走势图](./assets/star-history.svg)](https://github.com/CrazyFigure/MyTerminal/stargazers)
+<a href="https://www.star-history.com/#CrazyFigure/MyTerminal&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=CrazyFigure/MyTerminal&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=CrazyFigure/MyTerminal&type=Date" />
+    <img alt="MyTerminal Star History Chart" src="https://api.star-history.com/svg?repos=CrazyFigure/MyTerminal&type=Date" />
+  </picture>
+</a>
 
 ## 许可证
 

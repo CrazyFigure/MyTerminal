@@ -87,7 +87,13 @@ Environment requirements, running from source, check commands, and installer pac
 
 ## Star History
 
-[![Star History Chart](./assets/star-history.svg)](https://github.com/CrazyFigure/MyTerminal/stargazers)
+<a href="https://www.star-history.com/#CrazyFigure/MyTerminal&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=CrazyFigure/MyTerminal&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=CrazyFigure/MyTerminal&type=Date" />
+    <img alt="MyTerminal Star History Chart" src="https://api.star-history.com/svg?repos=CrazyFigure/MyTerminal&type=Date" />
+  </picture>
+</a>
 
 ## License
 

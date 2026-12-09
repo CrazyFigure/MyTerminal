@@ -11,7 +11,6 @@
     "typecheck": "tsc --noEmit",
     "sync:version": "node scripts/sync-version.mjs",
     "sync:ossl-pdb": "node scripts/sync-ossl-pdb.mjs",
-    "generate:star-history": "node scripts/generate-star-history.mjs",
     "check:bundle": "node scripts/check-bundle-memory.mjs",
     "check:web": "npm run build && npm run check:bundle",
     "precheck:rust": "npm run sync:version && npm run prepare:conpty",
