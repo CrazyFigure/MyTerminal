@@ -2,6 +2,7 @@ import { useRef, type RefObject } from 'react';
 import type { IDecoration, IDisposable, IMarker, Terminal } from '@xterm/xterm';
 
 import type { TerminalSession } from '../types';
+import type { TerminalSearchResults } from './support/search';
 import {
   buildTerminalHighlightPath,
   cloneTerminalSelectionPosition,
@@ -39,6 +40,10 @@ import {
   type TerminalSelectionPosition,
   type TerminalSelectionSnapshot,
 } from './support';
+
+// 搜索底色同时用于 SVG 和 xterm 的对比度计算，避免深色主题把命中文字再次提亮。
+const searchColors = { foreground: '#111827', background: '#ffe698', border: '#edc44b' };
+const activeSearchColors = { ...searchColors, background: '#ffad45', border: '#db6600' };
 
 type TerminalHighlightControllerOptions = {
   containerRef: RefObject<HTMLDivElement | null>;
@@ -115,6 +120,8 @@ export function useTerminalHighlightController({
   const terminalPromptInputDecorationsRef = useRef<Map<string, TerminalPromptInputDecorationEntry>>(new Map());
   const terminalPromptInputColsRef = useRef(0);
   const terminalMatchOverlayRef = useRef<SVGSVGElement | null>(null);
+  // 每个工作区独立持有搜索结果，搜索期间复用同词高亮层，不改写用户选区。
+  const searchResultsRef = useRef<TerminalSearchResults | null>(null);
   const terminalMatchDecorationDisposablesRef = useRef<IDisposable[]>([]);
   const terminalMatchHighlightFrameRef = useRef<number | null>(null);
   const terminalSelectionOverlayRef = useRef<SVGSVGElement | null>(null);
@@ -225,7 +232,11 @@ export function useTerminalHighlightController({
   };
 
   // 匹配文字前景由 xterm decoration 接管，创建和清理后都强制重绘可视区，避免旧颜色残留。
-  const syncTerminalMatchDecorations = (ranges: TerminalMatchRange[], foregroundColor?: string) => {
+  const syncTerminalMatchDecorations = (
+    ranges: TerminalMatchRange[],
+    foregroundColor?: string,
+    activeSearchRange?: TerminalMatchRange,
+  ) => {
     const terminal = terminalRef.current;
     const hadDecorations = terminalMatchDecorationDisposablesRef.current.length > 0;
     for (const disposable of terminalMatchDecorationDisposablesRef.current) {
@@ -254,6 +265,9 @@ export function useTerminalHighlightController({
           x: decorationRange.column,
           width: decorationRange.width,
           foregroundColor,
+          backgroundColor: searchResultsRef.current
+            ? (range === activeSearchRange ? activeSearchColors : searchColors).background
+            : undefined,
           layer: 'top',
         });
         if (!decoration) {
@@ -890,7 +904,8 @@ export function useTerminalHighlightController({
     const container = containerRef.current;
     const overlay = terminalMatchOverlayRef.current;
     const selectionSnapshot = resolveTerminalSelectionSnapshot();
-    if (!terminal || !container || !overlay || !terminalMatchSelectionRef.current || !selectionSnapshot) {
+    const search = searchResultsRef.current;
+    if (!terminal || !container || !overlay || (!search && (!terminalMatchSelectionRef.current || !selectionSnapshot))) {
       clearTerminalMatchOverlay();
       return;
     }
@@ -901,34 +916,38 @@ export function useTerminalHighlightController({
       return;
     }
 
-    if (!terminal.hasSelection()) {
+    if (!search && selectionSnapshot && !terminal.hasSelection()) {
       restoreTerminalSelectionFromSnapshot(selectionSnapshot);
     }
 
-    const term = normalizeTerminalMatchSelection(selectionSnapshot.text);
-    if (!term) {
+    const term = normalizeTerminalMatchSelection(selectionSnapshot?.text ?? '');
+    if (!search && !term) {
       clearTerminalMatchOverlay();
       return;
     }
 
     const buffer = terminal.buffer.active;
-    const firstHighlightedRow = Math.max(0, buffer.viewportY - terminalMatchHighlightOverscanRows);
+    // 搜索高频单字时，优先给屏内命中分配绘制额度，避免屏外预绘占满上限。
+    const overscan = search ? 0 : terminalMatchHighlightOverscanRows;
+    const firstHighlightedRow = Math.max(0, buffer.viewportY - overscan);
     const lastHighlightedRowExclusive = Math.min(
       buffer.length,
-      buffer.viewportY + terminal.rows + terminalMatchHighlightOverscanRows,
+      buffer.viewportY + terminal.rows + overscan,
     );
-    const ranges = collectTerminalMatchRanges(
-      terminal,
-      term,
-      firstHighlightedRow,
-      lastHighlightedRowExclusive,
-      terminalMatchHighlightMaxRanges,
-    );
+    const ranges = search
+      ? search.visible(firstHighlightedRow, lastHighlightedRowExclusive, search.active, terminalMatchHighlightMaxRanges)
+      : collectTerminalMatchRanges(terminal, term, firstHighlightedRow, lastHighlightedRowExclusive, terminalMatchHighlightMaxRanges);
+    const active = search?.at(search.active);
+    if (active && active.row < lastHighlightedRowExclusive &&
+        active.row + Math.ceil((active.col + active.size) / terminal.cols) > firstHighlightedRow) {
+      ranges.push(active);
+    }
 
     const paths: SVGPathElement[] = [];
-    const matchHighlightColors = resolveTerminalMatchHighlightColors(isDarkThemeRef.current);
-    syncTerminalMatchDecorations(ranges, matchHighlightColors.foreground);
+    const matchHighlightColors = search ? searchColors : resolveTerminalMatchHighlightColors(isDarkThemeRef.current);
+    syncTerminalMatchDecorations(ranges, matchHighlightColors.foreground, active);
     for (const range of ranges) {
+      const colors = range === active ? activeSearchColors : matchHighlightColors;
       const resolved = terminalMatchRangeToHighlightStrips(range, metrics);
       if (!resolved.strips.length) {
         continue;
@@ -936,9 +955,9 @@ export function useTerminalHighlightController({
       const pathValue = buildTerminalHighlightPath(resolved.strips, resolved.metrics.cornerRadius);
       if (pathValue) {
         paths.push(createTerminalHighlightPathElement(
-          'terminal-match-rounded-shape',
-          matchHighlightColors.background,
-          matchHighlightColors.border,
+          range === active ? 'terminal-search-active' : 'terminal-match-rounded-shape',
+          colors.background,
+          colors.border,
           pathValue,
         ));
       }
@@ -995,6 +1014,7 @@ export function useTerminalHighlightController({
     syncTerminalAuxiliaryLayerSizes,
     syncTerminalSelectionOverlay,
     terminalMatchOverlayRef,
+    searchResultsRef,
     terminalPromptHighlightOverlayRef,
     terminalPromptInputRowsRef,
     terminalSelectionOverlayRef,

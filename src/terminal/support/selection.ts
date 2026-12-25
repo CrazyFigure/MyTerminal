@@ -105,7 +105,8 @@ export const translateTerminalBufferLineWithWrap = (
   let line = buffer.getLine(row);
 
   while (line) {
-    const nextLine = buffer.getLine(row + 1);
+    // xterm 的环形缓冲写满后，越界读取可能绕回首行；首行也是续行时必须在末行停止拼接。
+    const nextLine = row + 1 < buffer.length ? buffer.getLine(row + 1) : undefined;
     const wrapsToNextLine = Boolean(nextLine?.isWrapped);
     let text = line.translateToString(!wrapsToNextLine);
     if (wrapsToNextLine && nextLine) {

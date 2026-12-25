@@ -23,6 +23,7 @@ import { buildTerminalFontFamily } from './terminalFonts';
 import type { AppSettings, TerminalOutputChunk, TerminalSession } from './types';
 import { useTerminalGutterController } from './terminal/useTerminalGutterController';
 import { useTerminalHighlightController } from './terminal/useTerminalHighlightController';
+import { TerminalSearch } from './terminal/TerminalSearch';
 import { useTerminalLayoutController } from './terminal/useTerminalLayoutController';
 import { useTerminalPromptClickController } from './terminal/useTerminalPromptClickController';
 import { useTerminalVerticalScrollbarController } from './terminal/useTerminalVerticalScrollbarController';
@@ -126,6 +127,8 @@ export function TerminalWorkspace({
   liveSessionIds,
 }: Props) {
   const [terminalContextMenu, setTerminalContextMenu] = useState<{ x: number; y: number; selectedText: string } | null>(null);
+  // 重复打开只聚焦并选中已有关键词，切换标签时随本格面板一起关闭。
+  const [searchRequest, setSearchRequest] = useState(0);
   // 行号栏右键菜单只承载“显示行号/时间戳”两个开关，与正文区右键复制/粘贴互不干扰。
   const [terminalGutterContextMenu, setTerminalGutterContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [terminalHasHorizontalOverflow, setTerminalHasHorizontalOverflow] = useState(false);
@@ -271,6 +274,7 @@ export function TerminalWorkspace({
     syncTerminalAuxiliaryLayerSizes,
     syncTerminalSelectionOverlay,
     terminalMatchOverlayRef,
+    searchResultsRef,
     terminalPromptHighlightOverlayRef,
     terminalSelectionOverlayRef,
     terminalSelectionRestoreActiveRef,
@@ -2431,6 +2435,7 @@ export function TerminalWorkspace({
     if (!isVisible) {
       // 隐藏标签不能保留 WebView 焦点，否则键盘输入会误发到后台 PTY；菜单也不能悬浮到新标签上。
       terminal.blur();
+      setSearchRequest(0);
       setTerminalContextMenu(null);
       setTerminalGutterContextMenu(null);
       return;
@@ -2625,6 +2630,21 @@ export function TerminalWorkspace({
         <div className="terminal-fit-host" ref={terminalHostRef} />
       </div>
 
+      {searchRequest > 0 && isVisible && terminalRef.current && containerRef.current ? (
+        <TerminalSearch
+          terminal={terminalRef.current}
+          surface={containerRef.current}
+          language={settings.uiLanguage}
+          resultsRef={searchResultsRef}
+          refresh={scheduleTerminalMatchHighlightRefresh}
+          focusRequest={searchRequest}
+          close={() => {
+            setSearchRequest(0);
+            restoreTerminalFocusAfterContextMenuAction();
+          }}
+        />
+      ) : null}
+
       {terminalContextMenu ? (
         <ViewportClampedMenu className="context-menu terminal-context-menu" x={terminalContextMenu.x} y={terminalContextMenu.y}>
           <button
@@ -2652,6 +2672,16 @@ export function TerminalWorkspace({
             type="button"
           >
             {translate(settings.uiLanguage, 'terminalMenuPaste')}
+          </button>
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              setTerminalContextMenu(null);
+              setSearchRequest(value => value + 1);
+            }}
+            type="button"
+          >
+            {translate(settings.uiLanguage, 'terminalMenuSearch')}
           </button>
           {/* 收藏命令：唤起弹窗编辑，若有选中文本则自动预填 */}
           <button

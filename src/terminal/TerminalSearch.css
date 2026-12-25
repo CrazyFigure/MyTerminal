@@ -1,0 +1,85 @@
+/* 容器宽度跟随所在分屏，不依赖整个窗口的媒体查询。 */
+.terminal-search {
+  position: absolute;
+  /* 窄分屏会覆盖行号栏，面板必须高于其分隔线与鼠标命中区。 */
+  z-index: 6;
+  top: 8px;
+  right: 14px;
+  width: min(340px, calc(100% - 22px));
+  container-type: inline-size;
+}
+
+.terminal-search.is-bottom {
+  top: auto;
+  bottom: 12px;
+}
+
+.terminal-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 5px 4px 9px;
+  border: 1px solid var(--app-card-border);
+  border-radius: 8px;
+  background: var(--app-overlay-bg);
+  color: var(--app-subtle-text);
+  box-shadow: var(--app-shadow);
+}
+
+.terminal-search-bar:focus-within {
+  border-color: var(--app-control-accent);
+}
+
+.terminal-search-bar input {
+  flex: 1;
+  min-width: 0;
+  padding: 3px;
+  border: none;
+  background: transparent;
+  color: var(--app-text);
+  font-size: 13px;
+  outline: none;
+  box-shadow: none;
+}
+
+.terminal-search-bar output {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  margin-right: 4px;
+}
+
+.terminal-search-bar button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+}
+
+.terminal-search-bar button:hover:enabled {
+  background: var(--app-item-hover-bg);
+  color: var(--app-text);
+}
+
+.terminal-search-bar button:active:enabled {
+  background: var(--app-active-bg);
+}
+
+.terminal-search-bar button:disabled {
+  opacity: 0.4;
+}
+
+@container (max-width: 260px) {
+  .terminal-search-bar > svg { display: none; }
+  .terminal-search-bar { gap: 1px; padding-left: 4px; }
+}
+
+@container (max-width: 190px) {
+  .terminal-search-bar { flex-wrap: wrap; justify-content: flex-end; }
+  .terminal-search-bar input { flex-basis: 100%; }
+  .terminal-search-bar output { margin-right: auto; }
+}
