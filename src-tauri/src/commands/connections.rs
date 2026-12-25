@@ -168,25 +168,33 @@ pub fn test_connection(mut connection: ConnectionProfile) -> Result<bool, String
 
 #[cfg(windows)]
 fn rdp_client_address(connection: &ConnectionProfile) -> String {
-    // 默认 3389 不写端口，确保 Windows 凭据目标使用系统最常见的 TERMSRV/host 形式；自定义端口保持显式。
+    // 自定义端口仅用于 mstsc 的连接地址。
     if connection.port == 3389 {
-        let host = connection.host.trim();
-        if host.contains(':') && !host.starts_with('[') {
-            format!("[{host}]")
-        } else {
-            host.to_string()
-        }
+        rdp_client_host(connection)
     } else {
         format_tcp_endpoint(&connection.host, connection.port)
     }
 }
 
 #[cfg(windows)]
-fn write_rdp_session_credential(
-    address: &str,
-    username: &str,
-    password: &str,
-) -> Result<(), AppError> {
+fn rdp_client_host(connection: &ConnectionProfile) -> String {
+    // 保留 IPv6 方括号，避免从带端口的地址反向拆分主机。
+    let host = connection.host.trim();
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    }
+}
+
+#[cfg(windows)]
+fn rdp_credential_target(connection: &ConnectionProfile) -> String {
+    // mstsc 按主机查找凭据，同一主机的不同端口在启动前都要刷新此项。
+    format!("TERMSRV/{}", rdp_client_host(connection))
+}
+
+#[cfg(windows)]
+fn write_rdp_session_credential(connection: &ConnectionProfile) -> Result<(), AppError> {
     use windows::{
         core::PWSTR,
         Win32::Security::Credentials::{
@@ -195,15 +203,16 @@ fn write_rdp_session_credential(
     };
 
     // 直接调用 Windows Credential API，密码不会像 cmdkey.exe 那样短暂暴露在进程命令行中。
-    let mut target = format!("TERMSRV/{address}")
+    let mut target = rdp_credential_target(connection)
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect::<Vec<_>>();
-    let mut user = username
+    let mut user = connection
+        .username
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect::<Vec<_>>();
-    let mut password_blob = password.encode_utf16().collect::<Vec<_>>();
+    let mut password_blob = connection.password.encode_utf16().collect::<Vec<_>>();
     let password_blob_size = u32::try_from(password_blob.len().saturating_mul(2))
         .map_err(|_| AppError::Validation("RDP password is too long".into()))?;
 
@@ -272,6 +281,21 @@ mod rdp_connection_tests {
 
     #[cfg(windows)]
     #[test]
+    fn rdp_credentials_use_the_same_host_across_ports() {
+        for (host, target) in [
+            (" server.local ", "TERMSRV/server.local"),
+            ("192.168.1.20", "TERMSRV/192.168.1.20"),
+            ("::1", "TERMSRV/[::1]"),
+            ("[::1]", "TERMSRV/[::1]"),
+        ] {
+            for port in [3389, 3390, 53389] {
+                assert_eq!(rdp_credential_target(&rdp_connection(host, port)), target);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn rdp_address_handles_default_port_custom_port_and_ipv6() {
         assert_eq!(
             rdp_client_address(&rdp_connection("server.local", 3389)),
@@ -306,7 +330,7 @@ pub fn open_rdp_connection(
     #[cfg(windows)]
     {
         let address = rdp_client_address(&connection);
-        write_rdp_session_credential(&address, &connection.username, &connection.password)?;
+        write_rdp_session_credential(&connection)?;
         // mstsc 使用独立原生窗口；只传目标地址，账号密码通过当前登录会话的凭据存储读取。
         Command::new("mstsc.exe")
             .arg(format!("/v:{address}"))
