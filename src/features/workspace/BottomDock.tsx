@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
-import { Check, ChevronDown, ChevronUp, Copy, GripVertical, Pencil, Play, Plus, RefreshCw, Search, Square, TerminalSquare, Trash2, X } from 'lucide-react';
+import { Check, Copy, GripVertical, Pencil, Play, Plus, RefreshCw, Search, Square, TerminalSquare, Trash2, X } from 'lucide-react';
 
 import { translateStatus, type TranslationKey } from '../../i18n';
 import { Tooltip } from '../../components/Tooltip';
@@ -22,11 +22,10 @@ import {
 
 type Props = {
   actionsRef: RefObject<HTMLDivElement | null>;
-  activeBottomTab: BottomPanelTab;
+  activeBottomTab: BottomPanelTab | null;
   activeCommand: string;
   activeConnectionId?: string;
   activeRemoteConnectionId?: string;
-  collapsed: boolean;
   /** 命令草稿输入框采用与终端一致的中英文字体栈，防止中文退化为宋体 */
   commandFontFamily?: string;
   compactActions: boolean;
@@ -58,7 +57,6 @@ type Props = {
   onStartAllTunnels: () => void | Promise<unknown>;
   onStartTunnel: (tunnelId: string) => void | Promise<unknown>;
   onStopAllTunnels: () => void | Promise<unknown>;
-  onToggleCollapsed: () => void;
   t: (key: TranslationKey, replacements?: Record<string, string | number>) => string;
   uiLanguage: AppSettings['uiLanguage'];
 };
@@ -70,7 +68,6 @@ export function BottomDock({
   activeCommand,
   activeConnectionId,
   activeRemoteConnectionId,
-  collapsed,
   commandFontFamily,
   compactActions,
   connectionHistory,
@@ -97,10 +94,11 @@ export function BottomDock({
   onStartAllTunnels,
   onStartTunnel,
   onStopAllTunnels,
-  onToggleCollapsed,
   t,
   uiLanguage,
 }: Props) {
+  // 未选中任何页签时自动处于收起态，不再单独维护折叠状态。
+  const collapsed = activeBottomTab === null;
   // 历史命令模糊搜索关键词
   const [historySearchQuery, setHistorySearchQuery] = useState('');
   // 收藏命令搜索关键词
@@ -272,10 +270,12 @@ export function BottomDock({
         <div className="tab-list">
           {bottomTabs.map((tab) => {
             const Icon = tab.icon;
+            const isActive = activeBottomTab === tab.id;
             return (
               <button
                 key={tab.id}
-                className={`panel-tab ${activeBottomTab === tab.id ? 'is-active' : ''}`}
+                aria-expanded={isActive}
+                className={`panel-tab ${isActive ? 'is-active' : ''}`}
                 onClick={() => onChangeTab(tab.id)}
                 type="button"
               >
@@ -292,12 +292,6 @@ export function BottomDock({
               aria-label={t('historySearchPlaceholder')}
               className="history-search-input"
               onChange={(event) => setHistorySearchQuery(event.target.value)}
-              onFocus={() => {
-                // 折叠状态下点击/聚焦搜索框自动展开功能栏，便于即时浏览搜索结果
-                if (collapsed) {
-                  onToggleCollapsed();
-                }
-              }}
               onKeyDown={(event) => {
                 if (event.key === 'Escape' && historySearchQuery) {
                   event.stopPropagation();
@@ -334,11 +328,6 @@ export function BottomDock({
               autoCorrect="off"
               className="history-search-input"
               onChange={(event) => setFavoriteSearchQuery(event.target.value)}
-              onFocus={() => {
-                if (collapsed) {
-                  onToggleCollapsed();
-                }
-              }}
               onKeyDown={(event) => {
                 if (event.key === 'Escape' && favoriteSearchQuery) {
                   event.stopPropagation();
@@ -364,85 +353,75 @@ export function BottomDock({
             ) : null}
           </div>
         ) : null}
-        <div className={`panel-tab-actions ${compactActions ? 'is-compact-actions' : ''}`}>
-          <Tooltip content={collapsed ? t('expandBottomDock') : t('collapseBottomDock')} side="top">
-            <button
-              aria-label={collapsed ? t('expandBottomDock') : t('collapseBottomDock')}
-              className="secondary-button"
-              onClick={onToggleCollapsed}
-              style={buildActionButtonStyle(collapsed ? t('expandBottomDock') : t('collapseBottomDock'), compactActions)}
-              type="button"
-            >
-              {collapsed ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-              {renderActionButtonLabel(collapsed ? t('expandBottomDock') : t('collapseBottomDock'), compactActions)}
-            </button>
-          </Tooltip>
-          {activeBottomTab === 'commands' ? (
-            <button
-              className="primary-button"
-              disabled={!hasActiveTerminalSession || !activeCommand.trim()}
-              onClick={() => void onSendCommand()}
-              style={buildActionButtonStyle(t('sendToTerminal'), compactActions)}
-              type="button"
-            >
-              <Play size={16} /> {renderActionButtonLabel(t('sendToTerminal'), compactActions)}
-            </button>
-          ) : null}
-          {activeBottomTab === 'tunnels' ? (
-            <>
-              <button
-                className="secondary-button"
-                disabled={!connectionTunnels.some((item) => !isTunnelActive(item))}
-                onClick={() => void onStartAllTunnels()}
-                style={buildActionButtonStyle(t('tunnelStartAll'), compactActions)}
-                type="button"
-              >
-                <Play size={16} /> {renderActionButtonLabel(t('tunnelStartAll'), compactActions)}
-              </button>
-              <button
-                className="secondary-button"
-                disabled={!connectionTunnels.some(isTunnelActive)}
-                onClick={() => void onStopAllTunnels()}
-                style={buildActionButtonStyle(t('tunnelStopAll'), compactActions)}
-                type="button"
-              >
-                <Square size={16} /> {renderActionButtonLabel(t('tunnelStopAll'), compactActions)}
-              </button>
+        {activeBottomTab ? (
+          <div className={`panel-tab-actions ${compactActions ? 'is-compact-actions' : ''}`}>
+            {activeBottomTab === 'commands' ? (
               <button
                 className="primary-button"
-                disabled={!activeConnectionId}
-                onClick={() => void onOpenTunnel()}
-                style={buildActionButtonStyle(t('newTunnel'), compactActions)}
+                disabled={!hasActiveTerminalSession || !activeCommand.trim()}
+                onClick={() => void onSendCommand()}
+                style={buildActionButtonStyle(t('sendToTerminal'), compactActions)}
                 type="button"
               >
-                <Plus size={16} /> {renderActionButtonLabel(t('newTunnel'), compactActions)}
+                <Play size={16} /> {renderActionButtonLabel(t('sendToTerminal'), compactActions)}
               </button>
-            </>
-          ) : null}
-          {activeBottomTab === 'history' ? (
-            <button
-              className="secondary-button"
-              disabled={!activeRemoteConnectionId}
-              onClick={() => void onRefreshHistory()}
-              style={buildActionButtonStyle(t('refresh'), compactActions)}
-              type="button"
-            >
-              <RefreshCw className={historyLoading ? 'is-spinning' : ''} size={16} />
-              {renderActionButtonLabel(t('refresh'), compactActions)}
-            </button>
-          ) : null}
-          {/* 收藏 Tab 新增按钮 */}
-          {activeBottomTab === 'favorites' ? (
-            <button
-              className="primary-button"
-              onClick={() => onOpenFavoriteModal()}
-              style={buildActionButtonStyle(t('favoriteAdd'), compactActions)}
-              type="button"
-            >
-              <Plus size={16} /> {renderActionButtonLabel(t('favoriteAdd'), compactActions)}
-            </button>
-          ) : null}
-        </div>
+            ) : null}
+            {activeBottomTab === 'tunnels' ? (
+              <>
+                <button
+                  className="secondary-button"
+                  disabled={!connectionTunnels.some((item) => !isTunnelActive(item))}
+                  onClick={() => void onStartAllTunnels()}
+                  style={buildActionButtonStyle(t('tunnelStartAll'), compactActions)}
+                  type="button"
+                >
+                  <Play size={16} /> {renderActionButtonLabel(t('tunnelStartAll'), compactActions)}
+                </button>
+                <button
+                  className="secondary-button"
+                  disabled={!connectionTunnels.some(isTunnelActive)}
+                  onClick={() => void onStopAllTunnels()}
+                  style={buildActionButtonStyle(t('tunnelStopAll'), compactActions)}
+                  type="button"
+                >
+                  <Square size={16} /> {renderActionButtonLabel(t('tunnelStopAll'), compactActions)}
+                </button>
+                <button
+                  className="primary-button"
+                  disabled={!activeConnectionId}
+                  onClick={() => void onOpenTunnel()}
+                  style={buildActionButtonStyle(t('newTunnel'), compactActions)}
+                  type="button"
+                >
+                  <Plus size={16} /> {renderActionButtonLabel(t('newTunnel'), compactActions)}
+                </button>
+              </>
+            ) : null}
+            {activeBottomTab === 'history' ? (
+              <button
+                className="secondary-button"
+                disabled={!activeRemoteConnectionId}
+                onClick={() => void onRefreshHistory()}
+                style={buildActionButtonStyle(t('refresh'), compactActions)}
+                type="button"
+              >
+                <RefreshCw className={historyLoading ? 'is-spinning' : ''} size={16} />
+                {renderActionButtonLabel(t('refresh'), compactActions)}
+              </button>
+            ) : null}
+            {/* 收藏 Tab 新增按钮 */}
+            {activeBottomTab === 'favorites' ? (
+              <button
+                className="primary-button"
+                onClick={() => onOpenFavoriteModal()}
+                style={buildActionButtonStyle(t('favoriteAdd'), compactActions)}
+                type="button"
+              >
+                <Plus size={16} /> {renderActionButtonLabel(t('favoriteAdd'), compactActions)}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </header>
 
       <div className="panel-body dock-body">

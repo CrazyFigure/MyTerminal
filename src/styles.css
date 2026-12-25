@@ -1767,12 +1767,18 @@ select:disabled {
   display: none;
 }
 
+/* 收起态不展示主体内容，隐藏页签栏底部分割线避免卡片底部叠出双线。 */
+.bottom-dock.is-collapsed .panel-tab-row {
+  border-bottom-color: transparent;
+}
+
 .panel-tab-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
   flex-wrap: nowrap;
   gap: 6px;
+  min-height: 37px;
   padding: 4px 6px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.16);
   min-width: 0;
@@ -2382,6 +2388,11 @@ select:disabled {
   word-break: keep-all;
   line-height: 1.18;
   text-align: center;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, transform 0.1s ease;
+}
+
+.panel-tab:active {
+  transform: scale(0.97);
 }
 
 .panel-tab span {

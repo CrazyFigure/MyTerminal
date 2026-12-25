@@ -138,8 +138,9 @@ export default function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('appearance');
   const [connectionsOpen, setConnectionsOpen] = useState(false);
   const [localTerminalsOpen, setLocalTerminalsOpen] = useState(false);
-  const [globalBottomTab, setGlobalBottomTab] = useState<BottomPanelTab>('commands');
-  const [bottomTabByConnection, setBottomTabByConnection] = useState<Record<string, BottomPanelTab>>({});
+  // 底部功能栏默认不选中任何页签（即默认收起）：点击页签切换并自动展开，再次点击当前页签收起。
+  const [globalBottomTab, setGlobalBottomTab] = useState<BottomPanelTab | null>(null);
+  const [bottomTabByConnection, setBottomTabByConnection] = useState<Record<string, BottomPanelTab | null>>({});
   // AI 执行右侧栏宽度独立于左侧栏，避免 MCP 审批展开时影响用户已经调整好的主机列表宽度。
   // 对话栏默认取约 1/3 窗口宽：AI 回复常含多行说明与命令块，需要足够宽；
   // 上限仍套用拖拽钳制逻辑，小窗口或双侧栏展开时不会挤掉主工作区。
@@ -168,8 +169,6 @@ export default function App() {
   const [remoteDownloadDragPaths, setRemoteDownloadDragPaths] = useState<string[]>([]);
   const [downloadDropActive, setDownloadDropActive] = useState(false);
   const [remoteDragPreview, setRemoteDragPreview] = useState<{ label: string; x: number; y: number } | null>(null);
-  // 底部功能栏默认收起：日常操作集中在终端，命令/隧道/历史面板按需展开，把纵向空间让给终端。
-  const [bottomDockCollapsed, setBottomDockCollapsed] = useState(true);
   const [agentBridgeRequests, setAgentBridgeRequests] = useState<AgentBridgeRequest[]>([]);
   const [agentCommandEdits, setAgentCommandEdits] = useState<Record<string, string>>({});
   const [agentExpandedRequestIds, setAgentExpandedRequestIds] = useState<Record<string, boolean>>({});
@@ -1275,8 +1274,11 @@ export default function App() {
 
   // 命令输入框按会话分别暂存，切换标签时各自的半句命令都还在。
   const activeCommand = activeSessionId ? commandBuffers[activeSessionId] ?? '' : '';
-  // 隧道配置与页签选择属于连接，握手、掉线和重连期间也要保留。
-  const activeBottomTab = activeConnectionId ? bottomTabByConnection[activeConnectionId] ?? globalBottomTab : globalBottomTab;
+  // 隧道配置与页签选择属于连接，握手、掉线和重连期间也要保留；未选中任何页签（null）时视为收起。
+  const activeBottomTab = activeConnectionId && Object.prototype.hasOwnProperty.call(bottomTabByConnection, activeConnectionId)
+    ? bottomTabByConnection[activeConnectionId]
+    : globalBottomTab;
+  const bottomDockCollapsed = activeBottomTab === null;
   const sessionContextSession = useMemo(
     () => sessions.find((session) => session.id === sessionContextMenu?.sessionId),
     [sessionContextMenu?.sessionId, sessions],
@@ -2108,7 +2110,7 @@ export default function App() {
     ? orderedAgentBridgeRequests[orderedAgentBridgeRequests.length - 1].id
     : '';
   const bottomActionLabels = useMemo(() => {
-    const labels = [bottomDockCollapsed ? t('expandBottomDock') : t('collapseBottomDock')];
+    const labels: string[] = [];
     if (activeBottomTab === 'commands') {
       labels.push(t('sendToTerminal'));
     } else if (activeBottomTab === 'tunnels') {
@@ -2117,10 +2119,10 @@ export default function App() {
       labels.push(t('refresh'));
     }
     return labels;
-  }, [activeBottomTab, bottomDockCollapsed, t]);
+  }, [activeBottomTab, t]);
   const [bottomPanelActionsWidth, setBottomPanelActionsWidth] = useState(0);
   const bottomPanelNeedsCompactActions = useMemo(() => {
-    if (!bottomPanelActionsWidth) {
+    if (!bottomPanelActionsWidth || !bottomActionLabels.length) {
       return false;
     }
     // 动作区宽度判断基于底部工具栏容器整体宽度，包含 Tab 列表占用（约 175px）、历史 Tab 搜索框保底（约 80px）与动作按钮自然展开宽度
@@ -2431,7 +2433,6 @@ export default function App() {
             activeCommand={activeCommand}
             activeConnectionId={activeConnectionId}
             activeRemoteConnectionId={activeRemoteConnectionId}
-            collapsed={bottomDockCollapsed}
             commandFontFamily={terminalFontFamily}
             compactActions={bottomPanelNeedsCompactActions}
             connectionHistory={connectionHistory}
@@ -2446,9 +2447,11 @@ export default function App() {
               }
             }}
             onChangeTab={(tab) => {
-              setGlobalBottomTab(tab);
+              // 再次点击当前已选中的页签时置为 null 自动收起；点击其他页签时切换并展开。
+              const nextTab = activeBottomTab === tab ? null : tab;
+              setGlobalBottomTab(nextTab);
               if (activeConnectionId) {
-                setBottomTabByConnection((current) => ({ ...current, [activeConnectionId]: tab }));
+                setBottomTabByConnection((current) => ({ ...current, [activeConnectionId]: nextTab }));
               }
             }}
             onCloseTunnel={closeTunnel}
@@ -2461,7 +2464,7 @@ export default function App() {
             onRefreshHistory={() => activeRemoteConnectionId ? refreshRemoteHistory(activeRemoteConnectionId) : undefined}
             onReorderFavorites={reorderFavoriteCommands}
             onReorderFavoritesToEnd={reorderFavoriteCommandsToEnd}
-            // 单击收藏项：写入命令草稿并自动切换至「命令」Tab
+            // 单击收藏项：写入命令草稿并自动切换至「命令」Tab（同步展开功能栏）
             onSelectFavorite={(command) => {
               if (activeSessionId) {
                 setCommandBuffer(activeSessionId, command);
@@ -2470,24 +2473,21 @@ export default function App() {
               if (activeConnectionId) {
                 setBottomTabByConnection((current) => ({ ...current, [activeConnectionId]: 'commands' }));
               }
-              if (bottomDockCollapsed) {
-                setBottomDockCollapsed(false);
-              }
             }}
             onSelectHistory={(command) => {
               if (!activeSessionId) {
                 return;
               }
               setCommandBuffer(activeSessionId, command);
-              if (activeRemoteConnectionId) {
-                setBottomTabByConnection((current) => ({ ...current, [activeRemoteConnectionId]: 'commands' }));
+              setGlobalBottomTab('commands');
+              if (activeConnectionId) {
+                setBottomTabByConnection((current) => ({ ...current, [activeConnectionId]: 'commands' }));
               }
             }}
             onSendCommand={() => activeSessionId ? sendCommand(activeSessionId) : undefined}
             onStartAllTunnels={startAllTunnels}
             onStartTunnel={startTunnel}
             onStopAllTunnels={stopAllTunnels}
-            onToggleCollapsed={() => setBottomDockCollapsed((current) => !current)}
             t={t}
             uiLanguage={settings.uiLanguage}
           />
