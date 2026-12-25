@@ -709,7 +709,7 @@ fn materialize_durable_mcp_cli(source: &Path, runtime_dir: &Path) -> Result<Path
 }
 
 /// 优先返回生命周期独立的 MCP CLI；复制失败时保留原 sidecar 兜底，不能让设置页和既有 MCP 功能整体不可用。
-fn resolve_durable_mcp_cli_executable() -> Option<PathBuf> {
+pub(crate) fn resolve_durable_mcp_cli_executable() -> Option<PathBuf> {
     let source = resolve_cli_executable()?;
     match materialize_durable_mcp_cli(
         &source,
@@ -1181,7 +1181,7 @@ pub fn run_agent_command(
     // 多行、长命令和控制字符无法安全注入交互终端（逐行提交、快捷键或输入截断）。
     // 在原有审批完成后直接走 SSH exec，保留脚本的引号、注释与 here-document 边界。
     let fallback_reason = if !settings.visible_execution {
-        Some("设置中已关闭“在终端中执行”".to_string())
+        Some("设置中已关闭“前台执行”".to_string())
     } else if let Some(wrapped) =
         wrap_command_for_terminal(&payload.command, &cwd, payload.script_input)
     {

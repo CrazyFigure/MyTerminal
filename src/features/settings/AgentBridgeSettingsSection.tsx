@@ -5,7 +5,8 @@ import type { AgentBridgeStatus } from "../../types";
 import { buildAgentMcpConfig } from "./model";
 
 type Props = {
-  children?: React.ReactNode;
+  children: React.ReactNode;
+  cliPage: boolean;
   enabled: boolean;
   onCopyConfig: () => void | Promise<unknown>;
   onEnabledChange: (enabled: boolean) => void | Promise<unknown>;
@@ -22,6 +23,7 @@ type Props = {
 // Agent Bridge 分区聚合运行状态、启停意图与接入配置，状态切换事务仍由弹窗编排层负责。
 export function AgentBridgeSettingsSection({
   children,
+  cliPage,
   enabled,
   onCopyConfig,
   onEnabledChange,
@@ -31,7 +33,6 @@ export function AgentBridgeSettingsSection({
   switchLabel,
   t,
 }: Props) {
-  const cliPage = Boolean(children);
   const switchTitle = cliPage ? t("fieldCliEnabled") : t("fieldAgentBridgeEnabled");
   return (
     <div className="stack gap-16 settings-mcp-pane">
@@ -84,8 +85,10 @@ export function AgentBridgeSettingsSection({
       </section>
 
       {/* 复用开关布局，接入说明和配置仅显示当前入口的内容。 */}
-      {children ?? (
-        <section className="settings-section-block">
+      {children}
+      {!cliPage && (
+        <details className="settings-section-block">
+          <summary>{t("mcpManual")}</summary>
           <div className="section-row">
             <div>
               <h3>{t("agentBridgeUsageTitle")}</h3>
@@ -111,7 +114,7 @@ export function AgentBridgeSettingsSection({
               />
             </label>
           </div>
-        </section>
+        </details>
       )}
     </div>
   );

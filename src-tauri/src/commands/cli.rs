@@ -1,4 +1,5 @@
 //! CLI 接入使用随应用更新的可执行文件。MCP 长驻进程仍使用独立的指纹副本。
+pub mod mcp;
 mod ownership;
 
 use crate::{
@@ -22,6 +23,7 @@ pub enum SkillTarget {
 pub enum SkillAction {
     Inspect,
     Install,
+    Update,
     Uninstall,
 }
 
@@ -31,6 +33,7 @@ pub struct CliSetup {
     executable: Option<String>,
     path: String,
     installed: bool,
+    outdated: bool,
     conflict: bool,
     content: String,
 }
@@ -72,8 +75,12 @@ fn setup(
             }
             ownership::install(&path, depth, &content, crypto)?;
         }
-        SkillAction::Uninstall => {
-            if !ownership::verify(&path, depth, crypto, true)? {
+        SkillAction::Update | SkillAction::Uninstall => {
+            let update = matches!(action, SkillAction::Update);
+            if update && executable.is_none() {
+                return Err(AppError::NotFound("myterminal-cli".into()));
+            }
+            if ownership::verify(&path, depth, crypto, &content, action)?.is_none() {
                 return Err(AppError::Validation(
                     "Skill changed or not owned by MyTerminal".into(),
                 ));
@@ -86,11 +93,19 @@ fn setup(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(e) => return Err(e.into()),
     };
-    let installed = exists && ownership::verify(&path, depth, crypto, false).unwrap_or(false);
+    let verified = if exists {
+        ownership::verify(&path, depth, crypto, &content, SkillAction::Inspect)
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let installed = verified.is_some();
     Ok(CliSetup {
         executable,
         path: path.to_string_lossy().into_owned(),
         installed,
+        outdated: verified == Some(false),
         conflict: exists && !installed,
         content,
     })
@@ -210,6 +225,33 @@ mod tests {
         run(Uninstall).unwrap();
         assert_eq!(fs::read_to_string(dir.join("mine.txt")).unwrap(), "keep");
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn update_preserves_ownership_and_rejects_user_edits() {
+        let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let crypto = CryptoService::new(home.join("key")).unwrap();
+        let run = |action, bin: &str| {
+            setup(
+                home.clone(),
+                SkillTarget::Claude,
+                Some(bin.into()),
+                action,
+                &crypto,
+            )
+        };
+        run(Install, "old").unwrap();
+        assert!(run(Inspect, "new").unwrap().outdated);
+        let updated = run(Update, "new").unwrap();
+        assert!(updated.installed && !updated.outdated);
+        assert!(fs::read_to_string(&updated.path).unwrap().contains("`new`"));
+        run(Uninstall, "new").unwrap();
+        assert!(!home.join(".claude").exists());
+        run(Install, "old").unwrap();
+        fs::write(&updated.path, "custom").unwrap();
+        assert!(run(Update, "new").is_err());
+        assert_eq!(fs::read_to_string(&updated.path).unwrap(), "custom");
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

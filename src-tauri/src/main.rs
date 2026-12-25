@@ -281,6 +281,7 @@ fn main() {
             commands::font_pack::import_font_pack,
             commands::font_pack::remove_font_pack,
             commands::cli::cli_setup,
+            commands::cli::mcp::mcp_setup,
             commands::agent::agent_bridge_status,
             commands::agent::list_agent_bridge_requests,
             commands::agent::approve_agent_bridge_request,

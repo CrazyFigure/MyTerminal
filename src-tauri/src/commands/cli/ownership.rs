@@ -1,10 +1,11 @@
 //! 安装凭据只写入由 MyTerminal 新建的文件，复制到剪贴板的模板不含凭据。
+use super::SkillAction;
 use crate::{crypto::CryptoService, error::AppError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     path::Path,
 };
 
@@ -38,7 +39,7 @@ fn refused() -> AppError {
 }
 
 /// 不跟随符号链接、Windows 目录联接或其他重解析点。
-fn linked(meta: &fs::Metadata) -> bool {
+pub(super) fn linked(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         meta.file_attributes() & 0x400 != 0
@@ -50,7 +51,7 @@ fn linked(meta: &fs::Metadata) -> bool {
 }
 
 /// 目录清理时再次辨认目录，用户替换过的同名目录即使为空也保留。
-fn directory_id(path: &Path) -> io::Result<String> {
+pub(super) fn directory_id(path: &Path) -> io::Result<String> {
     let meta = fs::symlink_metadata(path)?;
     if linked(&meta) || !meta.is_dir() {
         return Err(io::Error::other("Expected a regular Skill directory"));
@@ -67,7 +68,7 @@ fn directory_id(path: &Path) -> io::Result<String> {
 }
 
 /// 使用打开文件的身份而非文件名。拒绝硬链接，防止多个入口指向同一文件。
-fn identity(file: &File) -> Result<String, AppError> {
+pub(super) fn identity(file: &File) -> Result<String, AppError> {
     let meta = file.metadata()?;
     if !meta.is_file() || linked(&meta) {
         return Err(refused());
@@ -144,25 +145,31 @@ pub(super) fn install(
     Ok(())
 }
 
-/// 查询和卸载复用校验。用户确认后重新打开目标，不信任前端先前展示的安装状态。
+/// 查询、更新和卸载复用校验。返回正文是否与当前模板一致。用户确认后重新打开目标，不信任前端先前展示的安装状态。
 pub(super) fn verify(
     path: &Path,
     depth: usize,
     crypto: &CryptoService,
-    remove: bool,
-) -> Result<bool, AppError> {
+    content: &str,
+    action: SkillAction,
+) -> Result<Option<bool>, AppError> {
+    let remove = matches!(action, SkillAction::Uninstall);
+    let update = matches!(action, SkillAction::Update);
     for dir in path.ancestors().skip(1).take(depth) {
         directory_id(dir)?;
     }
     let meta = fs::symlink_metadata(path)?;
     if linked(&meta) || !meta.is_file() || meta.len() > LIMIT {
-        return Ok(false);
+        return Ok(None);
     }
     let mut options = OpenOptions::new();
-    options.read(true);
+    options.read(true).write(update);
     #[cfg(windows)]
     {
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
+        if update {
+            options.share_mode(0);
+        }
         if remove {
             options
                 .access_mode(FILE_GENERIC_READ.0 | DELETE.0)
@@ -174,27 +181,47 @@ pub(super) fn verify(
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options.open(path)?;
+    let mut file = options.open(path)?;
     let mut bytes = Vec::new();
     (&file).take(LIMIT + 1).read_to_end(&mut bytes)?;
     let Ok(text) = std::str::from_utf8(&bytes) else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some((body, token)) = text
         .strip_suffix(" -->\n")
         .and_then(|s| s.rsplit_once(MARKER))
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(receipt) = crypto
         .decrypt_local(token)
         .ok()
         .and_then(|s| serde_json::from_str::<Receipt>(&s).ok())
     else {
-        return Ok(false);
+        return Ok(None);
     };
     if receipt.directories.len() != depth || digest(path, &file, body)? != receipt.digest {
-        return Ok(false);
+        return Ok(None);
+    }
+    // 在已校验的同一文件句柄上更新，保留目录归属记录。失败时尝试恢复原文。
+    if update && body != content {
+        let next = Receipt {
+            digest: digest(path, &file, content)?,
+            directories: receipt.directories,
+        };
+        let token = crypto.encrypt_local(&serde_json::to_string(&next)?)?;
+        let next = format!("{content}{MARKER}{token} -->\n");
+        let mut replace = |data: &[u8]| -> io::Result<()> {
+            file.rewind()?;
+            file.write_all(data)?;
+            file.set_len(data.len() as u64)?;
+            file.sync_all()
+        };
+        if let Err(error) = replace(next.as_bytes()) {
+            replace(&bytes)?;
+            return Err(error.into());
+        }
+        return Ok(Some(true));
     }
     if remove {
         remove_verified(path, &file)?;
@@ -213,7 +240,7 @@ pub(super) fn verify(
             }
         }
     }
-    Ok(true)
+    Ok(Some(body == content))
 }
 
 #[cfg(windows)]

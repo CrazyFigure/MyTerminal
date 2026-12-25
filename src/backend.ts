@@ -121,11 +121,14 @@ export const backend = {
     call<FontPackStatus>('import_font_pack', { sourcePath }, mockFontPackStatus),
   removeFontPack: () => call<FontPackStatus>('remove_font_pack', undefined, mockFontPackStatus),
   // 浏览器预览只展示示例，不模拟实际安装成功。
-  cliSetup: (target: 'codex' | 'claude' | 'antigravity' | 'agents', action: 'inspect' | 'install' | 'uninstall' = 'inspect') =>
-    call<{ executable: string | null; path: string; installed: boolean; conflict: boolean; content: string }>(
-      'cli_setup', { target, action }, action !== 'inspect' ? undefined : {
+  cliSetup: (target: 'codex' | 'claude' | 'antigravity' | 'agents', action: 'inspect' | 'install' | 'update' | 'uninstall' = 'inspect', mcp = false) =>
+    call<{ executable?: string | null; available?: boolean; path: string; installed: boolean; outdated: boolean; conflict: boolean; content: string }>(
+      mcp ? 'mcp_setup' : 'cli_setup', { target, action }, action !== 'inspect' ? undefined : {
         executable: 'C:/Program Files/MyTerminal/myterminal-cli.exe',
-        path: `~/.${target === 'antigravity' ? 'gemini/config' : target}/skills/myterminal/SKILL.md`,
+        path: mcp
+          ? ({ codex: '~/.codex/config.toml', claude: '~/.claude.json', antigravity: '~/.gemini/config/mcp_config.json', agents: '' })[target]
+          : `~/.${target === 'antigravity' ? 'gemini/config' : target}/skills/myterminal/SKILL.md`,
+        outdated: false, available: false,
         installed: false, conflict: false, content: '',
       },
     ),

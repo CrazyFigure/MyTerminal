@@ -131,12 +131,14 @@ src-tauri/src/
 
 在 **设置 > CLI** 管理命令行和 Skill。新安装与升级时缺少 CLI 配置均默认开启，已保存的 MCP 状态保持不变。两个开关独立生效，共用审批策略。任一入口开启时监听本机端口，两个入口都关闭时停止服务。远程操作需要保持 MyTerminal 运行。CLI 默认连接最后启动的健康实例。指定 `MYTERMINAL_DATA_DIR` 可固定实例，显式设置 `MYTERMINAL_BRIDGE_SELECTION=latest` 时仍优先按启动顺序选择。
 
-- 设置页可复制命令或安装 [MyTerminal Skill](./skills/myterminal/SKILL.md) 到 Codex、Claude Code、Antigravity（`~/.gemini/config/skills`）或通用的 `~/.agents/skills`。安装只创建新文件，将路径替换为随应用分发的 CLI 绝对路径，不修改 PATH。已有同名文件时可复制内容自行合并。卸载只移除由当前 MyTerminal 安装且文件身份、路径和正文均通过校验的 Skill，以及安装时创建且仍为空的目录。手动复制、旧版无安装记录或已修改的文件均保留。
+- 设置页可复制命令或安装 [MyTerminal Skill](./skills/myterminal/SKILL.md) 到 Codex、Claude Code、Antigravity（`~/.gemini/config/skills`）或通用的 `~/.agents/skills`。安装只创建新文件，将路径替换为随应用分发的 CLI 绝对路径，不修改 PATH。检测到模板或 CLI 路径变更时，可更新已验证且未修改的 Skill。已有同名文件无法确认归属时可复制内容自行合并。卸载只移除由当前 MyTerminal 安装且文件身份、路径和正文均通过校验的 Skill，以及安装时创建且仍为空的目录。手动复制、旧版无安装记录或已修改的文件均保留。
 - 运行 `myterminal-cli --help` 查看参数。先用 `connections list` 核对连接，再用 `exec --session ID --file script.sh` 或 `exec --session ID --stdin` 发送 UTF-8 脚本。脚本去除 UTF-8 BOM，CRLF 转为 LF，输入上限 96 KiB。更大的脚本应先上传。短命令可写作 `exec --session ID -- 'uname -a'`，分隔符之后全部是远端命令。
 - 文件和管道输入的脚本、长命令、多行命令经原有审批后使用 SSH exec。超过 24 KiB 时通过 SSH 通道分块发送，远端需要 sh、cat 和 wc，核对字节数后才执行。文本写入 `file write` 也支持 `--file` 和 `--stdin`，保留原始换行和 BOM，最大 4 MiB。
 - 命令结果为 JSON。进程退出码 0 表示成功，1 表示参数、连接或审批错误，2 表示远程命令失败，3 表示超时。远端退出码见 `exitCode`，输出截断见 `truncated`。
 
 ## MCP Bridge 接入
+
+设置页可为 Codex（`~/.codex/config.toml`）、Claude Code（`~/.claude.json`）和 Antigravity（`~/.gemini/config/mcp_config.json`）安装、更新或移除用户级 MCP 配置。直接安装时在 `myterminal` 服务的环境变量中写入本机生成的归属凭据。更新和移除前校验配置路径与服务内容，手动配置或修改过的同名服务不会被接管。其他客户端仍可复制 JSON 手动配置。
 
 MCP Bridge 的面向用户介绍只在两份 `README` 中保留功能点，工作方式、客户端配置与工具清单属于接入参考，集中记录在本节。
 

@@ -1047,6 +1047,7 @@ export function SettingsModal({
             {activeTab === 'agent' || cliPage ? (
               <AgentBridgeSettingsSection
                 enabled={draftSettings.agentBridge[bridgeKey]}
+                cliPage={cliPage}
                 onCopyConfig={copyAgentMcpConfig}
                 onEnabledChange={setAgentBridgeEnabled}
                 onOpenExecutionSettings={() => onTabChange('execution')}
@@ -1055,7 +1056,8 @@ export function SettingsModal({
                 switchLabel={agentBridgeSwitchLabel}
                 t={t}
               >
-                {cliPage ? <CliSettingsSection t={t} feedback={showSettingsFeedback} /> : null}
+                <CliSettingsSection key={activeTab} mcp={!cliPage} connections={agentSshConnections}
+                  t={t} feedback={showSettingsFeedback} />
               </AgentBridgeSettingsSection>
             ) : null}
 
