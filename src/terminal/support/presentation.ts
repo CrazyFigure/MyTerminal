@@ -1,4 +1,4 @@
-//! 终端会话识别、横向列策略与背景图片展示规则。
+//! 终端会话识别与背景图片展示规则。
 
 import type { CSSProperties } from "react";
 import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
@@ -9,30 +9,12 @@ import {
   terminalBarCursorCommandNames,
   terminalClaudeMinimumContrastRatio,
   terminalHideLocalCursorCommandNames,
-  terminalHorizontalColumnGrowthStep,
-  terminalHorizontalMaxColumns,
   terminalImeAnchorCommandNames,
   terminalLowerContrastCommandNames,
   terminalMinimumContrastRatio,
   terminalNativeCtrlVPasteCommandNames,
   terminalSoftDarkBlockCommandNames,
 } from "./core";
-
-export const roundHorizontalColumns = (
-  requiredColumns: number,
-  visibleColumns: number,
-) => {
-  if (requiredColumns <= visibleColumns) {
-    return visibleColumns;
-  }
-  const roundedColumns =
-    Math.ceil(requiredColumns / terminalHorizontalColumnGrowthStep) *
-    terminalHorizontalColumnGrowthStep;
-  return Math.min(
-    terminalHorizontalMaxColumns,
-    Math.max(visibleColumns, roundedColumns),
-  );
-};
 
 // 本地终端新会话直接带 localCommand；旧会话或旧后端回退到“命令 · 目录”的标签格式解析。
 export const resolveLocalSessionCommandText = (session?: TerminalSession) => {

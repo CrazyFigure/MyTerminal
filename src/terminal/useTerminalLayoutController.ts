@@ -7,11 +7,10 @@ import {
   isWindowsConptySession,
   measureTerminalBufferLineContentColumns,
   resizeTerminalWithConptySync,
-  roundHorizontalColumns,
   terminalCursorFollowMarginColumns,
-  terminalHorizontalLinePaddingColumns,
+  terminalHorizontalResizeTolerance,
   terminalHorizontalMaxColumns,
-  terminalScrollbarReservePx,
+  terminalHorizontalInputPaddingColumns,
   type TerminalHorizontalOverflowEvidence,
   type TerminalLayoutSize,
   type TerminalReplayState,
@@ -75,22 +74,19 @@ export function useTerminalLayoutController({
 
     // 宽度也按 xterm 承载层取值，避免外层 4px 内边距把横向目标宽度放大。
     const containerWidth = Number.parseFloat(window.getComputedStyle(host).width) || host.clientWidth;
-    const fallbackCellWidth = (terminal.options.fontSize ?? 15) * 0.62;
-    const cellWidth = visibleCols > 0 && containerWidth > 0
-      ? containerWidth / visibleCols
-      : fallbackCellWidth;
-    const targetWidth = Math.ceil(Math.max(containerWidth, targetCols * Math.max(4, cellWidth) + terminalScrollbarReservePx));
+    // 宿主已包含 FitAddon 扣除的滚动条和不足一格的余量，只追加溢出的字格宽度。
+    // 与 FitAddon 使用同一个字格尺寸。后台标签的 DOM 可能仍停在扩列前，不能用旧画布除以新列数。
+    const { _core } = terminal as Terminal & {
+      _core?: { _renderService?: { dimensions?: { css: { cell: { width: number } } } } };
+    };
+    const cellWidth = _core?._renderService?.dimensions?.css.cell.width || containerWidth / visibleCols;
+    const targetWidth = Math.ceil(containerWidth + (targetCols - visibleCols) * cellWidth);
     terminalElement.style.width = `${targetWidth}px`;
     syncTerminalAuxiliaryLayerSizes();
   };
 
   // 横向扩列只接受真实 soft-wrap 作为溢出证据：scp/top 等动态状态行会填满 PTY，但 CR 覆盖行不会产生续行，不能驱动尺寸正反馈。
-  const measureTerminalBufferConfirmedOverflowColumns = () => {
-    const terminal = terminalRef.current;
-    if (!terminal) {
-      return 0;
-    }
-
+  const measureTerminalBufferConfirmedOverflowColumns = (terminal: Terminal, editing: boolean) => {
     const buffer = terminal.buffer.active;
     const snapshotColumns = terminal.cols;
     const measureEntireBuffer = terminalHorizontalFullBufferMeasurePendingRef.current;
@@ -110,6 +106,8 @@ export function useTerminalLayoutController({
       lastMeasuredLine += 1;
     }
 
+    const cursorLine = buffer.baseY + buffer.cursorY;
+    let overflowLineStart = -1;
     let confirmedOverflowColumns = 0;
     let currentLineColumns = 0;
     let currentCompletedSegmentColumns = 0;
@@ -119,13 +117,17 @@ export function useTerminalLayoutController({
     // 只提交与原请求窗口相交、且确实超过本次 xterm 折行边界的完整逻辑行。
     const commitLogicalLine = (lineEnd: number) => {
       const intersectsRequestedRange = lineEnd > requestedFirstLine && currentLineStart < requestedLastLine;
+      // xterm 默认不重排光标所在的逻辑行。进度帧等光标离开后再确认，输入回显仍需即时扩列。
+      const containsCursor = currentLineStart <= cursorLine && cursorLine < lineEnd;
       if (
-        currentLineStarted
+        (!containsCursor || editing)
+        && currentLineStarted
         && intersectsRequestedRange
         && currentLineHasSoftWrap
-        && currentLineColumns > snapshotColumns
+        && currentLineColumns > Math.max(snapshotColumns, confirmedOverflowColumns)
       ) {
-        confirmedOverflowColumns = Math.max(confirmedOverflowColumns, currentLineColumns);
+        confirmedOverflowColumns = currentLineColumns;
+        overflowLineStart = currentLineStart;
       }
     };
 
@@ -143,13 +145,16 @@ export function useTerminalLayoutController({
       const lineColumns = measureTerminalBufferLineContentColumns(line, snapshotColumns);
       if (line.isWrapped && currentLineStarted) {
         const previousLine = buffer.getLine(lineIndex - 1);
-        const previousLastCell = previousLine?.getCell(snapshotColumns - 1);
-        const continuationFirstCell = line.getCell(0);
-        // 已有续行说明前一物理段确实走到右边界；仅对“宽字符放不下最后一格”产生的空占位回退 1 列。
-        const hasWideCharacterWrapGap =
-          continuationFirstCell?.getWidth() === 2
-          && !previousLastCell?.getChars().trim();
-        currentCompletedSegmentColumns += Math.max(0, snapshotColumns - (hasWideCharacterWrapGap ? 1 : 0));
+        // 扩列后旧折行末尾可能有多格未写入的空单元。保留显式空格和双宽字符的后半格。
+        let segmentWidth = snapshotColumns;
+        while (segmentWidth > 0) {
+          const cell = previousLine?.getCell(segmentWidth - 1);
+          if (!cell || cell.getChars() || cell.getWidth() === 0) {
+            break;
+          }
+          segmentWidth -= 1;
+        }
+        currentCompletedSegmentColumns += segmentWidth;
         currentLineColumns = currentCompletedSegmentColumns + lineColumns;
         currentLineHasSoftWrap = true;
       } else {
@@ -163,7 +168,7 @@ export function useTerminalLayoutController({
       }
     }
     commitLogicalLine(lastMeasuredLine);
-    return confirmedOverflowColumns;
+    return { confirmedOverflowColumns, overflowLineStart };
   };
 
   // 横向模式只根据已确认的内容溢出提高会话高水位；可视宽度和远端重绘光标都不能反向污染高水位。
@@ -176,9 +181,14 @@ export function useTerminalLayoutController({
     // 缩窗后的二次测量最多恢复到缩列前宽度，旧的满宽进度帧不能借 reflow 再额外推高一档。
     const postShrinkCeiling = terminalHorizontalPostShrinkCeilingRef.current;
     terminalHorizontalPostShrinkCeilingRef.current = null;
-    const confirmedOverflowColumns = measureTerminalBufferConfirmedOverflowColumns();
+    const isActivelyEditingLocalInput =
+      terminalLocalInputEditingRef.current && hasRecentLocalTerminalInputForCursorFollow();
+    const { confirmedOverflowColumns, overflowLineStart } =
+      measureTerminalBufferConfirmedOverflowColumns(terminal, isActivelyEditingLocalInput);
     if (confirmedOverflowColumns > terminal.cols) {
-      const previousEvidence = terminalHorizontalOverflowEvidenceRef.current;
+      // 相邻的不同日志行即使只相差一列，也不能当成同一进度行响应 resize。
+      const evidence = terminalHorizontalOverflowEvidenceRef.current;
+      const previousEvidence = evidence?.lineStart === overflowLineStart ? evidence : null;
       const currentEdgeOverflow = confirmedOverflowColumns - terminal.cols;
       const previousEdgeOverflow = previousEvidence
         ? previousEvidence.contentColumns - previousEvidence.snapshotColumns
@@ -187,19 +197,18 @@ export function useTerminalLayoutController({
         previousEvidence
         && terminal.cols > previousEvidence.snapshotColumns
         && confirmedOverflowColumns - previousEvidence.contentColumns
-          >= terminal.cols - previousEvidence.snapshotColumns - terminalHorizontalLinePaddingColumns
-        && Math.abs(currentEdgeOverflow - previousEdgeOverflow) <= terminalHorizontalLinePaddingColumns,
+          >= terminal.cols - previousEvidence.snapshotColumns - terminalHorizontalResizeTolerance
+        && Math.abs(currentEdgeOverflow - previousEdgeOverflow) <= terminalHorizontalResizeTolerance,
       );
       const repeatsResponsiveEdge = Boolean(
         previousEvidence?.widthResponsive
         && terminal.cols === previousEvidence.snapshotColumns
-        && confirmedOverflowColumns <= previousEvidence.contentColumns + terminalHorizontalLinePaddingColumns,
+        && confirmedOverflowColumns <= previousEvidence.contentColumns + terminalHorizontalResizeTolerance,
       );
-      const isActivelyEditingLocalInput =
-        terminalLocalInputEditingRef.current && hasRecentLocalTerminalInputForCursorFollow();
       // 紧随 resize 的同幅增长无条件视为尺寸响应；同宽重复帧仅允许真实 Shell 行编辑用后续字符突破。
       if (followsPreviousResize || (!isActivelyEditingLocalInput && repeatsResponsiveEdge)) {
         terminalHorizontalOverflowEvidenceRef.current = {
+          lineStart: overflowLineStart,
           // 同一宽度的重复边缘帧固定基准，不随每个字符滑动；真正内容再增长超过余量后仍可恢复扩列。
           contentColumns: repeatsResponsiveEdge && previousEvidence
             ? previousEvidence.contentColumns
@@ -211,19 +220,18 @@ export function useTerminalLayoutController({
       }
 
       terminalHorizontalOverflowEvidenceRef.current = {
+        lineStart: overflowLineStart,
         contentColumns: confirmedOverflowColumns,
         snapshotColumns: terminal.cols,
         widthResponsive: Boolean(
           postShrinkCeiling
-          && confirmedOverflowColumns >= postShrinkCeiling - terminalHorizontalLinePaddingColumns,
+          && confirmedOverflowColumns >= postShrinkCeiling - terminalHorizontalResizeTolerance,
         ),
       };
       const measuredColumns = Math.min(
+        terminalHorizontalMaxColumns,
         postShrinkCeiling ?? terminalHorizontalMaxColumns,
-        roundHorizontalColumns(
-          confirmedOverflowColumns + terminalHorizontalLinePaddingColumns,
-          visibleCols,
-        ),
+        confirmedOverflowColumns + (isActivelyEditingLocalInput ? terminalHorizontalInputPaddingColumns : 0),
       );
       terminalHorizontalContentColsRef.current = Math.max(
         terminalHorizontalContentColsRef.current,

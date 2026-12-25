@@ -29,20 +29,17 @@ export const terminalXtVersionReplyBatchSize = 32;
 // 横向滚动模式根据当前缓冲区最长逻辑行动态扩列，上限防止异常长行拖慢渲染。
 export const terminalHorizontalMaxColumns = 1000;
 
-// 横向列数按块增长，避免每输入一个字符都触发一次 PTY resize。
-export const terminalHorizontalColumnGrowthStep = 40;
+// 仅交互输入预留后续字符，减少逐字触发的 PTY resize。
+export const terminalHorizontalInputPaddingColumns = 8;
 
-// 长行末尾额外留几列，避免文本刚好顶到横向画布边缘。
-export const terminalHorizontalLinePaddingColumns = 8;
+// 重绘时边缘文本可能随进度数字变化几列。
+export const terminalHorizontalResizeTolerance = 8;
 
 // 光标跟随时右侧预留多个字符宽度，避免输入到边界时视觉上贴住容器。
 export const terminalCursorFollowMarginColumns = 8;
 
 // 只有本地输入后的短时间内才自动跟随光标，避免 top、htop 等远端 TUI 定时重绘把横向视口推走。
 export const terminalCursorFollowAfterInputMs = 1800;
-
-// xterm 内部竖向滚动区会占用少量宽度，横向宽度估算时预留出来避免最后几列被压住。
-export const terminalScrollbarReservePx = 18;
 
 // 横向长行模式下，鼠标靠近右侧时显示可视区固定的竖向滚动条，避免原生滚动条跑到长行内容最右端。
 export const terminalVerticalScrollbarRevealZonePx = 44;
@@ -458,6 +455,7 @@ export type TerminalReplayDeferredOutput = TerminalReplayState & {
 
 // 连续 resize 后若溢出量始终贴着右边界增长，说明内容很可能在响应 PTY 宽度，而不是一条固定长文本。
 export type TerminalHorizontalOverflowEvidence = {
+  lineStart: number;
   contentColumns: number;
   snapshotColumns: number;
   widthResponsive: boolean;
