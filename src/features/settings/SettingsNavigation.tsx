@@ -4,12 +4,12 @@ import {
   Info,
   Settings,
   ShieldCheck,
+  SquareTerminal,
   Upload,
 } from "lucide-react";
 
-// 引入官方 MCP 矢量图标组件，替换原有的通用 Cable 线缆图标
+// MCP 保留独立图标与设置入口。
 import { McpIcon } from "../../components/McpIcon";
-
 import type { TranslationKey } from "../../i18n";
 import type { SettingsTab } from "./model";
 
@@ -49,6 +49,14 @@ export function SettingsNavigation({ activeTab, onTabChange, t }: Props) {
       >
         <Upload size={16} />
         {t("settingsTabSync")}
+      </button>
+      <button
+        className={`settings-nav-item ${activeTab === "cli" ? "is-active" : ""}`}
+        onClick={() => onTabChange("cli")}
+        type="button"
+      >
+        <SquareTerminal size={16} />
+        CLI
       </button>
       <button
         className={`settings-nav-item ${activeTab === "agent" ? "is-active" : ""}`}

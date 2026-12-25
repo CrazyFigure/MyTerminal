@@ -12,7 +12,7 @@ import type {
 import { clamp } from '../../shared/numbers';
 
 // “执行”是内置 AI 助手与外部 MCP 的共享配置页，不能继续归属于任一接入方式。
-export type SettingsTab = 'appearance' | 'resources' | 'sync' | 'agent' | 'agentChat' | 'execution' | 'about';
+export type SettingsTab = 'appearance' | 'resources' | 'sync' | 'cli' | 'agent' | 'agentChat' | 'execution' | 'about';
 
 
 

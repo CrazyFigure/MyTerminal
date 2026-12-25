@@ -63,6 +63,7 @@ export const defaultSettings: AppSettings = {
     maxBackups: DEFAULT_WEBDAV_MAX_BACKUPS,
   },
   agentBridge: {
+    cliEnabled: true,
     enabled: false,
     autoExecute: false,
     allowedConnectionIds: [],

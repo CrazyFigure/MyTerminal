@@ -48,13 +48,14 @@ MyTerminal brings terminal tabs with drag-to-split layouts, SSH profiles with ju
 - **Multiple resource sources** - System processes / Docker / Podman / Kubernetes
 - **Local port forwarding** - Create, edit, start, stop
 
-### AI Assistant and MCP
+### AI Assistant, CLI and MCP
 
 - **AI chat panel** - Streaming output, stop control, new chats, local history
 - **Endpoints, models, and protocols** - Anthropic Messages / OpenAI Chat Completions / OpenAI Responses, keys encrypted
 - **Thinking effort and compaction** - Older messages folded past a threshold
 - **AI operations on remote hosts** - List connections, run commands, read and write files
 - **Commands run in real terminals** - Typed into a visible tab with an `[AI]` prefix
+- **CLI and Skill** - Install the AI skill and run remote scripts from files or standard input
 - **MCP Bridge** - Let Claude Code, Codex, and others use saved SSH profiles
 - **Non-secret discovery and sessions** - Open and close by connection ID or unique name
 - **GUI-approved execution** - Approve each request, or auto-execute globally or per connection

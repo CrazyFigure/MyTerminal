@@ -332,9 +332,12 @@ impl Default for WebDavSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentBridgeSettings {
-    /// AI Bridge 默认关闭，只有用户在设置页明确启用后才暴露本地 Broker。
+    /// 沿用旧字段保存 MCP 开关，升级时保留原有状态。
     #[serde(default)]
     pub enabled: bool,
+    /// CLI 单独启停，新配置和缺少此字段的旧配置均默认启用。
+    #[serde(default = "default_cli_enabled")]
+    pub cli_enabled: bool,
     /// 自动执行开启时全部连接跳过 GUI 审批；关闭时仅连接白名单仍自动执行。
     #[serde(default)]
     pub auto_execute: bool,
@@ -353,10 +356,15 @@ pub struct AgentBridgeSettings {
     pub visible_execution: bool,
 }
 
+fn default_cli_enabled() -> bool {
+    true
+}
+
 impl Default for AgentBridgeSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            cli_enabled: default_cli_enabled(),
             auto_execute: false,
             allowed_connection_ids: Vec::new(),
             default_timeout_sec: default_agent_bridge_timeout_sec(),

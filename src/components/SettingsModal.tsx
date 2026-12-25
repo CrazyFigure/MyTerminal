@@ -42,6 +42,7 @@ import { BackupSelectorModal } from '../features/settings/BackupSelectorModal';
 import {
   AboutSettingsSection,
   AgentBridgeSettingsSection,
+  CliSettingsSection,
   AgentProviderSettingsSection,
   AppearanceSettingsSection,
   ExecutionSettingsSection,
@@ -576,8 +577,11 @@ export function SettingsModal({
       setSettingsActionRunning('');
     }
   };
+  // 监听器可由另一入口维持，必须按当前页的开关判断启停结果。
+  const cliPage = activeTab === 'cli';
+  const bridgeKey = cliPage ? 'cliEnabled' : 'enabled';
   const waitForAgentBridgeState = async (enabled: boolean, initialStatus: AgentBridgeStatus | null) => {
-    if (initialStatus?.running === enabled) {
+    if (initialStatus?.[bridgeKey] === enabled && (!enabled || initialStatus.running)) {
       return initialStatus;
     }
 
@@ -585,40 +589,40 @@ export function SettingsModal({
     for (let attempt = 0; attempt < 8; attempt += 1) {
       await new Promise((resolve) => window.setTimeout(resolve, 250));
       const status = await refreshAgentBridgeStatus();
-      if (status?.running === enabled) {
+      if (status?.[bridgeKey] === enabled && (!enabled || status.running)) {
         return status;
       }
     }
     return initialStatus;
   };
   const setAgentBridgeEnabled = async (enabled: boolean) => {
-    const previousEnabled = draftSettings.agentBridge.enabled;
+    const previousEnabled = draftSettings.agentBridge[bridgeKey];
     const nextTransition = enabled ? 'starting' : 'stopping';
     const applyEnabled = (value: boolean) => {
       updateDraftSettings((current) => ({
         ...current,
-        agentBridge: { ...current.agentBridge, enabled: value },
+        agentBridge: { ...current.agentBridge, [bridgeKey]: value },
       }));
       updateSettings((current) => ({
         ...current,
-        agentBridge: { ...current.agentBridge, enabled: value },
+        agentBridge: { ...current.agentBridge, [bridgeKey]: value },
       }));
     };
 
     setAgentBridgeTransition(nextTransition);
     applyEnabled(enabled);
     try {
-      const status = await backend.setAgentBridgeEnabled(enabled);
+      const status = await backend.setAgentBridgeEnabled(enabled, cliPage);
       const confirmedStatus = await waitForAgentBridgeState(enabled, status);
       if (confirmedStatus) {
         setAgentBridgeStatus(confirmedStatus);
       }
-      showSettingsFeedback('success', enabled ? t('statusAgentBridgeStarted') : t('statusAgentBridgeStopped'));
+      showSettingsFeedback('success', t(enabled ? 'statusAgentBridgeStarted' : 'statusAgentBridgeStopped', { entry: cliPage ? 'CLI' : 'MCP' }));
     } catch (error) {
       applyEnabled(previousEnabled);
       const status = await refreshAgentBridgeStatus();
       if (status) {
-        applyEnabled(status.enabled);
+        applyEnabled(status[bridgeKey]);
       }
       const reason = error instanceof Error ? error.message : String(error);
       showSettingsFeedback('error', t('statusAgentBridgeToggleFailed', { reason }));
@@ -915,7 +919,7 @@ export function SettingsModal({
     ? t('agentBridgeStarting')
     : agentBridgeTransition === 'stopping'
       ? t('agentBridgeStopping')
-      : draftSettings.agentBridge.enabled
+      : draftSettings.agentBridge[bridgeKey]
         ? t('enabled')
         : t('disabled');
 
@@ -1004,9 +1008,9 @@ export function SettingsModal({
               />
             ) : null}
 
-            {activeTab === 'agent' ? (
-<AgentBridgeSettingsSection
-                enabled={draftSettings.agentBridge.enabled}
+            {activeTab === 'agent' || cliPage ? (
+              <AgentBridgeSettingsSection
+                enabled={draftSettings.agentBridge[bridgeKey]}
                 onCopyConfig={copyAgentMcpConfig}
                 onEnabledChange={setAgentBridgeEnabled}
                 onOpenExecutionSettings={() => onTabChange('execution')}
@@ -1014,7 +1018,9 @@ export function SettingsModal({
                 switchBusy={agentBridgeSwitchBusy}
                 switchLabel={agentBridgeSwitchLabel}
                 t={t}
-              />
+              >
+                {cliPage ? <CliSettingsSection t={t} feedback={showSettingsFeedback} /> : null}
+              </AgentBridgeSettingsSection>
             ) : null}
 
             {activeTab === 'agentChat' ? (

@@ -1020,6 +1020,7 @@ pub mod updates;
 
 // Agent Bridge 与内置对话命令由独立适配层注册。
 pub mod agent;
+pub mod cli;
 
 // 本地终端系统通知与点击跳转命令。
 pub mod notifications;

@@ -1,3 +1,6 @@
+#[path = "cli/input.rs"]
+mod input;
+
 use std::{
     collections::HashMap,
     env, fs,
@@ -32,7 +35,7 @@ struct BrokerClient {
 fn main() {
     let is_mcp_mode = env::args().nth(1).as_deref() == Some("mcp");
     let exit_code = match run_cli() {
-        Ok(()) => 0,
+        Ok(code) => code,
         Err(error) => {
             if is_mcp_mode {
                 eprintln!("{}", error);
@@ -45,20 +48,28 @@ fn main() {
     std::process::exit(exit_code);
 }
 
-fn run_cli() -> Result<(), AppError> {
+fn run_cli() -> Result<i32, AppError> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     if args.first().map(String::as_str) == Some("mcp") {
         run_mcp_stdio()?;
-        return Ok(());
+        return Ok(0);
+    }
+    if args.is_empty()
+        || matches!(args[0].as_str(), "help" | "-h" | "--help")
+        || args.get(1).is_some_and(|v| v == "--help")
+    {
+        println!("{}", input::HELP);
+        return Ok(0);
     }
 
-    let client = BrokerClient::discover()?;
-    let response = match args.as_slice() {
+    let mut response = match args.as_slice() {
+        [cmd] if cmd == "status" => discover_cli()?.get("/status")?,
+        [cmd] if cmd == "connections" => discover_cli()?.get("/connections")?,
         [command, subcommand, ..] if command == "bridge" && subcommand == "status" => {
-            client.get("/status")?
+            discover_cli()?.get("/status")?
         }
         [command, subcommand, ..] if command == "connections" && subcommand == "list" => {
-            client.get("/connections")?
+            discover_cli()?.get("/connections")?
         }
         [command, subcommand, rest @ ..] if command == "session" && subcommand == "open" => {
             // 会话打开既支持稳定连接 id，也支持用户自然语言常说的连接名称，最终都交给 Bridge 使用已保存凭据连接。
@@ -70,35 +81,23 @@ fn run_cli() -> Result<(), AppError> {
                     "session open requires --connection <id> or --connection-name <name>".into(),
                 ));
             }
-            client.post(
+            discover_cli()?.post(
                 "/sessions/open",
                 &json!({ "connectionId": connection_id, "connectionName": connection_name }),
             )?
         }
         [command, subcommand, rest @ ..] if command == "session" && subcommand == "close" => {
             let session_id = required_option(rest, "--session")?;
-            client.post("/sessions/close", &json!({ "sessionId": session_id }))?
+            discover_cli()?.post("/sessions/close", &json!({ "sessionId": session_id }))?
         }
         [command, rest @ ..] if command == "exec" => {
-            let session_id = required_option(rest, "--session")?;
-            let cwd = option_value(rest, "--cwd");
-            let timeout_sec =
-                option_value(rest, "--timeout").and_then(|value| value.parse::<u64>().ok());
-            let command_text = command_after_separator(rest)?;
-            client.post(
-                "/exec",
-                &json!({
-                    "sessionId": session_id,
-                    "cwd": cwd,
-                    "timeoutSec": timeout_sec,
-                    "command": command_text,
-                }),
-            )?
+            let body = input::payload(rest, true)?;
+            discover_cli()?.post("/exec", &body)?
         }
         [command, subcommand, rest @ ..] if command == "file" && subcommand == "list" => {
             let session_id = required_option(rest, "--session")?;
             let path = required_option(rest, "--path")?;
-            client.post(
+            discover_cli()?.post(
                 "/files/list",
                 &json!({ "sessionId": session_id, "path": path }),
             )?
@@ -106,26 +105,21 @@ fn run_cli() -> Result<(), AppError> {
         [command, subcommand, rest @ ..] if command == "file" && subcommand == "read" => {
             let session_id = required_option(rest, "--session")?;
             let path = required_option(rest, "--path")?;
-            client.post(
+            discover_cli()?.post(
                 "/files/read",
                 &json!({ "sessionId": session_id, "path": path }),
             )?
         }
         [command, subcommand, rest @ ..] if command == "file" && subcommand == "write" => {
-            let session_id = required_option(rest, "--session")?;
-            let path = required_option(rest, "--path")?;
-            let content = option_value(rest, "--content").unwrap_or_default();
-            client.post(
-                "/files/write",
-                &json!({ "sessionId": session_id, "path": path, "content": content }),
-            )?
+            let body = input::payload(rest, false)?;
+            discover_cli()?.post("/files/write", &body)?
         }
         [command, subcommand, rest @ ..] if command == "file" && subcommand == "upload" => {
             let session_id = required_option(rest, "--session")?;
             let local_path = absolutize_local_path(&required_option(rest, "--local-path")?)?;
             let remote_dir = option_value(rest, "--remote-dir");
             let remote_path = option_value(rest, "--remote-path");
-            client.post(
+            discover_cli()?.post(
                 "/files/upload",
                 &json!({ "sessionId": session_id, "localPath": local_path, "remoteDir": remote_dir, "remotePath": remote_path }),
             )?
@@ -139,7 +133,7 @@ fn run_cli() -> Result<(), AppError> {
             let local_path = option_value(rest, "--local-path")
                 .map(|value| absolutize_local_path(&value))
                 .transpose()?;
-            client.post(
+            discover_cli()?.post(
                 "/files/download",
                 &json!({ "sessionId": session_id, "path": path, "localDir": local_dir, "localPath": local_path }),
             )?
@@ -147,7 +141,7 @@ fn run_cli() -> Result<(), AppError> {
         [command, subcommand, rest @ ..] if command == "file" && subcommand == "delete" => {
             let session_id = required_option(rest, "--session")?;
             let path = required_option(rest, "--path")?;
-            client.post(
+            discover_cli()?.post(
                 "/files/delete",
                 &json!({ "sessionId": session_id, "path": path }),
             )?
@@ -156,7 +150,7 @@ fn run_cli() -> Result<(), AppError> {
             let session_id = required_option(rest, "--session")?;
             let path = required_option(rest, "--path")?;
             let new_path = required_option(rest, "--new-path")?;
-            client.post(
+            discover_cli()?.post(
                 "/files/rename",
                 &json!({ "sessionId": session_id, "path": path, "newPath": new_path }),
             )?
@@ -164,7 +158,7 @@ fn run_cli() -> Result<(), AppError> {
         [command, subcommand, rest @ ..] if command == "file" && subcommand == "mkdir" => {
             let session_id = required_option(rest, "--session")?;
             let path = required_option(rest, "--path")?;
-            client.post(
+            discover_cli()?.post(
                 "/files/mkdir",
                 &json!({ "sessionId": session_id, "path": path }),
             )?
@@ -176,8 +170,45 @@ fn run_cli() -> Result<(), AppError> {
         }
     };
 
+    // 状态输出可直接交给模型，避免泄露本地鉴权令牌。
+    if let Some(fields) = response.as_object_mut() {
+        fields.remove("token");
+        // 大脚本已由调用方提供，避免把整份正文再次送入模型上下文。
+        if fields
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.len() > 2048)
+        {
+            fields.remove("command");
+        }
+    }
     print_json(&response);
-    Ok(())
+    Ok(if args[0] == "exec" {
+        match response["status"].as_str() {
+            Some("completed") if response["exitCode"].as_i64().unwrap_or(0) == 0 => 0,
+            Some("timeout") => 3,
+            _ => 2,
+        }
+    } else {
+        0
+    })
+}
+
+fn discover_cli() -> Result<BrokerClient, AppError> {
+    // 独立 CLI 从任意工作目录启动，默认只信任用户级注册表。MCP 仍按原配置发现实例。
+    if let Some(dir) = env::var_os("MYTERMINAL_DATA_DIR") {
+        // 显式指定实例时，离线也不回退到其他工作目录下的服务。
+        if !env::var(BRIDGE_SELECTION_ENV).is_ok_and(|s| s.trim().eq_ignore_ascii_case("latest")) {
+            return BrokerClient::from_discovery(
+                PathBuf::from(dir).join("agent-bridge-discovery.json"),
+            );
+        }
+    }
+    discover_latest_registered_broker().ok_or_else(bridge_offline)
+}
+
+fn bridge_offline() -> AppError {
+    AppError::Validation("Start MyTerminal and enable CLI or MCP in its settings page.".into())
 }
 
 impl BrokerClient {
@@ -191,12 +222,11 @@ impl BrokerClient {
             }
         }
 
-        let discovery_path = find_discovery_path().ok_or_else(|| {
-            AppError::Validation(
-                "MyTerminal AI Bridge is not running. Enable it in Settings > AI Connection, or set MYTERMINAL_DATA_DIR."
-                    .into(),
-            )
-        })?;
+        let discovery_path = find_discovery_path().ok_or_else(bridge_offline)?;
+        Self::from_discovery(discovery_path)
+    }
+
+    fn from_discovery(discovery_path: PathBuf) -> Result<Self, AppError> {
         let raw = fs::read_to_string(discovery_path)?;
         let discovery: AgentBridgeDiscovery = serde_json::from_str(&raw)?;
         Ok(Self {
@@ -221,8 +251,14 @@ impl BrokerClient {
             .map(serde_json::to_string)
             .transpose()?
             .unwrap_or_default();
+        // 同一可执行文件有两种入口，旧版未带此头的 MCP 客户端仍可使用。
+        let entry = if env::args().nth(1).as_deref() == Some("mcp") {
+            "mcp"
+        } else {
+            "cli"
+        };
         let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nX-MyTerminal-Client: {entry}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             self.port,
             self.token,
             body_text.as_bytes().len(),
@@ -402,18 +438,6 @@ fn normalize_transfer_local_paths(mut args: Value) -> Result<Value, AppError> {
         }
     }
     Ok(args)
-}
-
-fn command_after_separator(args: &[String]) -> Result<String, AppError> {
-    let separator = args
-        .iter()
-        .position(|value| value == "--")
-        .ok_or_else(|| AppError::Validation("command separator -- is required".into()))?;
-    let command = args[separator + 1..].join(" ");
-    if command.trim().is_empty() {
-        return Err(AppError::Validation("command is required".into()));
-    }
-    Ok(command)
 }
 
 fn run_mcp_stdio() -> Result<(), AppError> {
@@ -776,9 +800,7 @@ fn mcp_tool_error(id: Value, message: String) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use myterminal::{
-        crypto::CryptoService, models::AppSettings, storage::StorageService,
-    };
+    use myterminal::{crypto::CryptoService, models::AppSettings, storage::StorageService};
 
     /// 启动只响应一次 /status 的本地假 Broker，验证 discovery 健康探测无需初始化真实应用状态。
     fn spawn_status_broker() -> (u16, std::thread::JoinHandle<()>) {
@@ -881,6 +903,16 @@ mod tests {
     }
 
     #[test]
+    fn old_settings_preserve_mcp_and_enable_cli() {
+        for enabled in [false, true] {
+            let old: myterminal::models::AgentBridgeSettings =
+                serde_json::from_value(json!({"enabled": enabled})).unwrap();
+            assert_eq!(old.enabled, enabled);
+            assert!(old.cli_enabled);
+        }
+    }
+
+    #[test]
     fn saved_bridge_policy_survives_settings_reload() {
         // 使用唯一临时数据目录验证真实存储链路，避免读写开发机现有的连接、密钥和 MCP 配置。
         let test_dir = env::temp_dir().join(format!(
@@ -890,12 +922,15 @@ mod tests {
         let storage = StorageService::new(test_dir.clone()).unwrap();
         let crypto = CryptoService::new(storage.key_path()).unwrap();
         let mut settings = AppSettings::default();
+        assert!(settings.agent_bridge.cli_enabled);
+        settings.agent_bridge.cli_enabled = false;
         settings.agent_bridge.enabled = true;
         settings.agent_bridge.auto_execute = true;
         storage.save_settings(&settings, &crypto).unwrap();
 
         let loaded = storage.load_settings(&crypto).unwrap();
         assert!(loaded.agent_bridge.enabled);
+        assert!(!loaded.agent_bridge.cli_enabled);
         assert!(loaded.agent_bridge.auto_execute);
 
         // 测试仅删除由本用例创建且带固定前缀的临时目录，不触碰用户数据目录。

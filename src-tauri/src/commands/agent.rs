@@ -298,10 +298,16 @@ pub fn set_agent_bridge_enabled(
     app_handle: AppHandle,
     state: State<'_, AppState>,
     enabled: bool,
+    cli: Option<bool>,
 ) -> Result<agent_bridge::AgentBridgeStatus, String> {
     agent_bridge::set_app_handle(&state.agent_bridge, app_handle)?;
     let mut settings = state.storage.load_settings(&state.crypto)?;
-    settings.agent_bridge.enabled = enabled;
+    // 未指定入口的旧调用仅修改 MCP，保留另一入口及其审批策略。
+    if cli.unwrap_or(false) {
+        settings.agent_bridge.cli_enabled = enabled;
+    } else {
+        settings.agent_bridge.enabled = enabled;
+    }
     state.storage.save_settings(&settings, &state.crypto)?;
     // stdio MCP 进程由 Codex 等客户端托管；开关只调整 GUI Broker，不能杀掉客户端已经注册的 MCP server。
     agent_bridge::sync_server(

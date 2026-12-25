@@ -120,6 +120,15 @@ export const backend = {
   importFontPack: (sourcePath: string) =>
     call<FontPackStatus>('import_font_pack', { sourcePath }, mockFontPackStatus),
   removeFontPack: () => call<FontPackStatus>('remove_font_pack', undefined, mockFontPackStatus),
+  // 浏览器预览只展示示例，不模拟实际安装成功。
+  cliSetup: (target: 'codex' | 'claude' | 'antigravity' | 'agents', action: 'inspect' | 'install' | 'uninstall' = 'inspect') =>
+    call<{ executable: string | null; path: string; installed: boolean; conflict: boolean; content: string }>(
+      'cli_setup', { target, action }, action !== 'inspect' ? undefined : {
+        executable: 'C:/Program Files/MyTerminal/myterminal-cli.exe',
+        path: `~/.${target === 'antigravity' ? 'gemini/config' : target}/skills/myterminal/SKILL.md`,
+        installed: false, conflict: false, content: '',
+      },
+    ),
   agentBridgeStatus: () => call<AgentBridgeStatus>('agent_bridge_status', undefined, mockAgentBridgeStatus),
   listAgentBridgeRequests: () => call<AgentBridgeRequest[]>('list_agent_bridge_requests', undefined, []),
   approveAgentBridgeRequest: (requestId: string, editedCommand?: string) =>
@@ -158,7 +167,10 @@ export const backend = {
     );
   },
   resetAgentBridgeToken: () => call<AgentBridgeStatus>('reset_agent_bridge_token', undefined, mockAgentBridgeStatus),
-  setAgentBridgeEnabled: (enabled: boolean) => call<AgentBridgeStatus>('set_agent_bridge_enabled', { enabled }, mockAgentBridgeStatus),
+  setAgentBridgeEnabled: (enabled: boolean, cli: boolean) =>
+    call<AgentBridgeStatus>('set_agent_bridge_enabled', { enabled, cli }, {
+      ...mockAgentBridgeStatus, [cli ? 'cliEnabled' : 'enabled']: enabled,
+    }),
   testConnection: (connection: ConnectionProfile) => {
     const normalized = normalizeConnection(connection);
     return call<boolean>('test_connection', { connection: normalized }, true);

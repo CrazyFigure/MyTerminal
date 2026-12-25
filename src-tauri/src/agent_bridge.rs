@@ -77,6 +77,7 @@ pub struct AgentBridgeDiscovery {
 #[serde(rename_all = "camelCase")]
 pub struct AgentBridgeStatus {
     pub enabled: bool,
+    pub cli_enabled: bool,
     pub running: bool,
     pub port: Option<u16>,
     pub token: Option<String>,
@@ -211,6 +212,9 @@ pub struct CloseSessionRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunCommandRequest {
+    /// 文件或管道送入的脚本不可按交互式键盘输入处理。
+    #[serde(default)]
+    pub script_input: bool,
     pub session_id: String,
     pub command: String,
     pub cwd: Option<String>,
@@ -300,7 +304,7 @@ struct AgentBridgeServer {
     /// 当前进程在全局注册目录中的独立文件路径。
     registry_path: PathBuf,
     stop_flag: Arc<AtomicBool>,
-    /// 监听线程实际持有的执行设置快照，用于判断保存设置后是否真的需要重启 Broker。
+    /// 新请求读取当前入口与审批策略，正在执行的操作保留各自快照。
     settings: AgentBridgeSettings,
 }
 
@@ -625,7 +629,7 @@ fn remove_stale_local_discovery(storage: &StorageService) {
 /// 解析随应用一同分发的 myterminal-cli 可执行文件路径。
 /// 安装版把 CLI 与主程序放在同一目录，`tauri dev` 也会把两者输出到 target/debug；
 /// 找到后 MCP 配置可直接以该可执行文件作为 stdio server，免去 npx 与本地 launcher 包依赖。
-fn resolve_cli_executable() -> Option<PathBuf> {
+pub(crate) fn resolve_cli_executable() -> Option<PathBuf> {
     let ext = if cfg!(windows) { ".exe" } else { "" };
     let current = std::env::current_exe().ok()?;
     let dir = current.parent()?;
@@ -740,6 +744,7 @@ pub fn bridge_status(
 
     Ok(AgentBridgeStatus {
         enabled: settings.enabled,
+        cli_enabled: settings.cli_enabled,
         running,
         port,
         token,
@@ -763,15 +768,11 @@ pub fn sync_server(
     crypto: &CryptoService,
     settings: &AgentBridgeSettings,
 ) -> Result<(), AppError> {
-    if settings.enabled {
-        // Broker 线程持有设置快照；只有 MCP 执行设置真实变化时才重启，
-        // 避免外观保存、重复初始化等无关调用重置正在进行的 MCP 请求。
-        let settings_changed = lock_server(runtime)?
-            .as_ref()
-            .map(|server| server.settings != *settings)
-            .unwrap_or(false);
-        if settings_changed {
-            restart_server(runtime, storage)?;
+    if settings.enabled || settings.cli_enabled {
+        // 鉴权后按请求读取最新快照，切换入口不重启另一入口正在使用的监听器。
+        if let Some(server) = lock_server(runtime)?.as_mut() {
+            server.settings = settings.clone();
+            return Ok(());
         }
         start_server(runtime, storage, crypto, settings)?;
     } else {
@@ -788,7 +789,7 @@ pub fn ensure_server(
     crypto: &CryptoService,
     settings: &AgentBridgeSettings,
 ) -> Result<(), AppError> {
-    if settings.enabled {
+    if settings.enabled || settings.cli_enabled {
         start_server(runtime, storage, crypto, settings)
     } else if lock_server(runtime)?.is_some() {
         stop_server(runtime, storage)
@@ -827,7 +828,6 @@ pub fn start_server(
     let runtime_clone = runtime.clone();
     let storage_clone = storage.clone();
     let crypto_clone = crypto.clone();
-    let settings_clone = settings.clone();
     thread::spawn(move || loop {
         if stop_flag.load(Ordering::Relaxed) {
             break;
@@ -838,7 +838,6 @@ pub fn start_server(
                 let runtime = runtime_clone.clone();
                 let storage = storage_clone.clone();
                 let crypto = crypto_clone.clone();
-                let settings = settings_clone.clone();
                 let token = token.clone();
                 thread::spawn(move || {
                     let response = handle_http_request(
@@ -846,7 +845,6 @@ pub fn start_server(
                         &runtime,
                         &storage,
                         &crypto,
-                        &settings,
                         &token,
                     );
                     if let Err(error) = response {
@@ -869,31 +867,13 @@ pub fn start_server(
 }
 
 pub fn stop_server(runtime: &AgentBridgeRuntime, storage: &StorageService) -> Result<(), AppError> {
-    stop_server_with_policy(runtime, storage, true, true)
-}
-
-fn restart_server(runtime: &AgentBridgeRuntime, storage: &StorageService) -> Result<(), AppError> {
-    // 配置保存只需要替换监听线程和 discovery 文件；AI session 只是逻辑句柄，保留后可避免 agent 突然拿到 session not found。
-    stop_server_with_policy(runtime, storage, false, false)
-}
-
-fn stop_server_with_policy(
-    runtime: &AgentBridgeRuntime,
-    storage: &StorageService,
-    close_sessions: bool,
-    fail_waiting: bool,
-) -> Result<(), AppError> {
     let server = lock_server(runtime)?.take();
     if let Some(server) = server.as_ref() {
         server.stop_flag.store(true, Ordering::Relaxed);
         let _ = TcpStream::connect(("127.0.0.1", server.discovery.port));
     }
-    if close_sessions {
-        close_all_agent_sessions(runtime)?;
-    }
-    if fail_waiting {
-        fail_waiting_requests(runtime, "MCP Bridge 已停止，请重新打开会话后再执行。")?;
-    }
+    close_all_agent_sessions(runtime)?;
+    fail_waiting_requests(runtime, "本地服务已停止，请重新打开会话后再执行。")?;
     if let Some(server) = server.as_ref() {
         remove_owned_discovery(storage, server);
     } else {
@@ -1198,7 +1178,14 @@ pub fn run_agent_command(
     );
 
     // 优先在用户可见的终端标签里执行；拿不到可注入的终端时如实记录原因并回退隐藏通道。
-    let fallback_reason = if settings.visible_execution {
+    // 多行、长命令和控制字符无法安全注入交互终端（逐行提交、快捷键或输入截断）。
+    // 在原有审批完成后直接走 SSH exec，保留脚本的引号、注释与 here-document 边界。
+    let requires_exec = payload.script_input
+        || payload.command.len() + cwd.len() > 2048
+        || payload.command.chars().chain(cwd.chars()).any(char::is_control);
+    let fallback_reason = if settings.visible_execution && requires_exec {
+        Some("脚本、长命令或控制字符需要使用 SSH exec 通道".into())
+    } else if settings.visible_execution {
         match run_agent_command_in_terminal(runtime, &session, payload, &cwd, timeout, settings) {
             Ok(result) => return Ok(result),
             Err(reason) => Some(reason.to_string()),
@@ -1701,7 +1688,8 @@ fn command_with_cwd(command: &str, cwd: &str) -> String {
     if uses_default_shell_directory(trimmed_cwd) {
         command.to_string()
     } else {
-        format!("cd {} && {}", shell_quote(trimmed_cwd), command)
+        // 目录切换失败时终止整个脚本，避免后续行在错误目录执行。
+        format!("cd {} || exit $?\n{}", shell_quote(trimmed_cwd), command)
     }
 }
 
@@ -1728,6 +1716,20 @@ fn append_bounded(target: &mut Vec<u8>, input: &[u8], max_output_bytes: usize) -
     }
 }
 
+// libssh2 的 exec 请求受单个 SSH 包长限制，超过 24 KiB 时留出协议头和加密开销，改用数据通道。
+const DIRECT_EXEC_LIMIT: usize = 24 * 1024;
+
+/// 只在启动命令中传递长度。末尾哨兵保留命令替换通常会丢弃的换行，短读时不执行任何正文。
+fn streamed_script_command(bytes: usize) -> String {
+    let reader = format!(
+        r#"script=$(cat && printf .) || exit 125
+[ "$(printf %s "$script" | wc -c)" -eq {} ] || exit 125
+exec "${{SHELL:-/bin/sh}}" -c "${{script%.}}""#,
+        bytes + 1
+    );
+    format!("sh -c {}", shell_quote(&reader))
+}
+
 fn exec_agent_command(
     ssh_session: Session,
     session: &AgentSession,
@@ -1742,9 +1744,23 @@ fn exec_agent_command(
     let mut channel = ssh_session
         .channel_session()
         .map_err(|error| AppError::Ssh(error.to_string()))?;
-    channel
-        .exec(&wrapped_command)
-        .map_err(|error| AppError::Ssh(error.to_string()))?;
+    if wrapped_command.len() > DIRECT_EXEC_LIMIT {
+        // 接收方只读取数据，全部接收并确认 EOF 后才交给远端 shell，避免半段脚本产生副作用。
+        ssh_session.set_timeout(timeout.as_millis() as u32);
+        channel
+            .exec(&streamed_script_command(wrapped_command.len()))
+            .map_err(|error| AppError::Ssh(error.to_string()))?;
+        for chunk in wrapped_command.as_bytes().chunks(16 * 1024) {
+            channel.write_all(chunk)?;
+        }
+        channel
+            .send_eof()
+            .map_err(|error| AppError::Ssh(error.to_string()))?;
+    } else {
+        channel
+            .exec(&wrapped_command)
+            .map_err(|error| AppError::Ssh(error.to_string()))?;
+    }
     ssh_session.set_blocking(false);
 
     let started = Instant::now();
@@ -1830,6 +1846,33 @@ fn exec_agent_command(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn streamed_script_checks_utf8_bytes_before_running() {
+        use std::process::{Command, Stdio};
+        let script = format!("cat <<'END'\n{}\nEND\n", "中文 '$HOME' ".repeat(3000));
+        for (bytes, code) in [(script.len(), 0), (script.len() + 1, 125)] {
+            let mut child = Command::new("sh")
+                .args(["-c", &streamed_script_command(bytes)])
+                .env("SHELL", "/bin/sh")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert_eq!(output.status.code(), Some(code));
+            assert_eq!(output.stdout.is_empty(), code != 0);
+        }
+    }
+
+    #[test]
+    fn script_preserves_heredoc_and_stops_on_invalid_cwd() {
+        let script = "cat <<'EOF'\n$HOME\nEOF\n";
+        assert_eq!(command_with_cwd(script, "/a b"), format!("cd '/a b' || exit $?\n{script}"));
+        assert_eq!(command_with_cwd(script, "~"), script);
+    }
+
     #[test]
     fn terminal_command_keeps_dot_cwd_wrapper() {
         // 点目录也显式进入 cwd 包装；同一段包装代码同时用于实际执行和终端展示。
@@ -1896,6 +1939,7 @@ mod tests {
     fn auto_execute_allows_every_connection_when_enabled() {
         let settings = AgentBridgeSettings {
             enabled: true,
+            cli_enabled: true,
             auto_execute: true,
             allowed_connection_ids: vec!["safe".into()],
             default_timeout_sec: 60,
@@ -1911,6 +1955,7 @@ mod tests {
     fn auto_execute_off_uses_connection_allowlist() {
         let settings = AgentBridgeSettings {
             enabled: true,
+            cli_enabled: true,
             auto_execute: false,
             allowed_connection_ids: vec!["safe".into()],
             default_timeout_sec: 60,

@@ -163,7 +163,6 @@ pub(super) fn handle_http_request(
     runtime: &AgentBridgeRuntime,
     storage: &StorageService,
     crypto: &CryptoService,
-    settings: &AgentBridgeSettings,
     token: &str,
 ) -> Result<(), AppError> {
     let request = read_http_request(stream)?;
@@ -172,6 +171,24 @@ pub(super) fn handle_http_request(
             stream,
             401,
             &json!({ "ok": false, "error": "unauthorized" }),
+        );
+    }
+
+    // 旧版 stdio 启动器没有入口标记，按 MCP 处理。健康探测不执行业务动作。
+    let snapshot = super::lock_server(runtime)?
+        .as_ref()
+        .filter(|server| server.discovery.token == token)
+        .map(|server| server.settings.clone())
+        .ok_or_else(|| AppError::Validation("Bridge stopped".into()))?;
+    let settings = &snapshot;
+    let cli = request.headers.get("x-myterminal-client").is_some_and(|v| v == "cli");
+    let enabled = if cli { settings.cli_enabled } else { settings.enabled };
+    if !enabled && !(request.method == "GET" && request.path == "/status") {
+        let entry = if cli { "CLI" } else { "MCP" };
+        return write_http_json(
+            stream,
+            403,
+            &json!({"ok": false, "error": format!("{entry} disabled. Enable it in Settings > {entry}.")}),
         );
     }
 
@@ -228,7 +245,11 @@ struct HttpRequest {
 }
 
 fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, AppError> {
+    // Windows 上新连接可能继承监听器的非阻塞模式。每个请求已有独立线程，
+    // 必须等待后续分片，避免大脚本在两次读取之间触发 WSAEWOULDBLOCK。
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut bytes = Vec::new();
     let mut buffer = [0_u8; 4096];
     loop {
@@ -272,7 +293,10 @@ fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, AppError> {
         }
         bytes.extend_from_slice(&buffer[..size]);
     }
-    let body_end = body_start + content_length.min(bytes.len().saturating_sub(body_start));
+    if bytes.len().saturating_sub(body_start) < content_length {
+        return Err(AppError::Validation("incomplete request body".into()));
+    }
+    let body_end = body_start + content_length;
     let body = String::from_utf8_lossy(&bytes[body_start..body_end]).into_owned();
 
     Ok(HttpRequest {
@@ -301,6 +325,7 @@ pub(super) fn write_http_json(
         200 => "OK",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         _ => "Internal Server Error",
     };
@@ -311,4 +336,27 @@ pub(super) fn write_http_json(
     );
     stream.write_all(response.as_bytes())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{net::TcpListener, thread};
+
+    #[test]
+    fn nonblocking_listener_accepts_delayed_script_chunks() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        client.write_all(b"POST /exec HTTP/1.1\r\nContent-Length: 70000\r\n\r\nfirst").unwrap();
+        let sender = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(80));
+            client.write_all(&vec![b'x'; 69995]).unwrap();
+        });
+        let request = read_http_request(&mut stream).unwrap();
+        assert_eq!(request.body.len(), 70000);
+        assert!(request.body.starts_with("first"));
+        sender.join().unwrap();
+    }
 }

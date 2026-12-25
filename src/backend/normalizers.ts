@@ -288,6 +288,7 @@ export const normalizeSettings = (settings: AppSettings): AppSettings => ({
   quickCommands: settings.quickCommands ?? [],
   webdav: normalizeWebDavSettings(settings.webdav),
   agentBridge: {
+    cliEnabled: settings.agentBridge?.cliEnabled ?? true,
     enabled: Boolean(settings.agentBridge?.enabled),
     autoExecute: Boolean(settings.agentBridge?.autoExecute),
     allowedConnectionIds: Array.from(

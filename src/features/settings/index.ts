@@ -6,5 +6,6 @@ export { AppearanceSettingsSection } from './AppearanceSettingsSection';
 export { AgentProviderSettingsSection } from './AgentProviderSettingsSection';
 export { ExecutionSettingsSection } from './ExecutionSettingsSection';
 export { SyncSettingsSection } from './SyncSettingsSection';
+export { CliSettingsSection } from './CliSettingsSection';
 export { AgentBridgeSettingsSection } from './AgentBridgeSettingsSection';
 export { SettingsNavigation } from './SettingsNavigation';

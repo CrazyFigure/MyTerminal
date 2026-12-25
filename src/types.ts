@@ -86,7 +86,8 @@ export interface WebDavAutoSyncStatusEvent {
 }
 
 export interface AgentBridgeSettings {
-  /** AI Bridge 默认关闭，开启后本地 Broker 才会监听 127.0.0.1。 */
+  /** CLI 默认开启，enabled 沿用原有 MCP 开关。 */
+  cliEnabled: boolean;
   enabled: boolean;
   /** 自动执行开启时全部连接跳过 GUI 审批；关闭时仅 allowedConnectionIds 中的连接自动执行。 */
   autoExecute: boolean;
@@ -669,6 +670,7 @@ export interface BootstrapState {
 }
 
 export interface AgentBridgeStatus {
+  cliEnabled: boolean;
   enabled: boolean;
   running: boolean;
   port?: number;

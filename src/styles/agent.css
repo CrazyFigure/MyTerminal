@@ -1900,3 +1900,20 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* 长路径可换行，保留按钮在窄设置窗口中的操作空间。 */
+.cli-settings .settings-helper-text {
+  overflow-wrap: anywhere;
+}
+
+.cli-settings .custom-select-trigger {
+  width: min(240px, 55%);
+}
+
+.cli-settings button:enabled:hover {
+  border-color: var(--app-active-border);
+}
+
+.cli-settings button:enabled:active {
+  transform: translateY(1px);
+}

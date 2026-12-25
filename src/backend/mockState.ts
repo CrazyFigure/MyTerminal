@@ -63,6 +63,7 @@ export const mockSettings: AppSettings = {
     maxBackups: 10,
   },
   agentBridge: {
+    cliEnabled: true,
     enabled: false,
     autoExecute: false,
     allowedConnectionIds: [],
@@ -304,8 +305,9 @@ export const mockState: BootstrapState = {
 };
 
 export const mockAgentBridgeStatus: AgentBridgeStatus = {
+  cliEnabled: true,
   enabled: false,
-  running: false,
+  running: true,
   discoveryPath:
     "C:/Software/WorkSpace/MyTerminal/.myterminal-data/agent-bridge-discovery.json",
   cliCommand: "myterminal-cli bridge status --json",
