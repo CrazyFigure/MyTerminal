@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { Check, Download, HardDrive, Info, RotateCcw, Save, Sparkles, Trash2, Upload } from "lucide-react";
+import { Check, Download, Info, RotateCcw, Save, Sparkles, Trash2, Upload } from "lucide-react";
 
 import {
   isRecommendedCjkFontFamily,
@@ -28,7 +28,7 @@ type Props = {
   agentChatPreviewStyle: CSSProperties;
   cjkOptions: CustomSelectOption[];
   draftSettings: AppSettings;
-  fontPackActionRunning: "download" | "import" | "remove" | "";
+  fontPackActionRunning: "download" | "remove" | "";
   fontPackError: string | null;
   fontPackProgress: DownloadProgress | null;
   fontPackStatus: FontPackStatus | null;
@@ -37,7 +37,6 @@ type Props = {
   onApplyRecommendedFonts: () => void;
   onChooseLocalBackgroundImage: () => void | Promise<unknown>;
   onDownloadFontPack: () => void;
-  onImportFontPack: () => void;
   onLoadSystemFonts: () => void;
   onRemoveFontPack: () => void;
   onSave: () => void | Promise<unknown>;
@@ -88,7 +87,6 @@ export function AppearanceSettingsSection({
   onApplyRecommendedFonts,
   onChooseLocalBackgroundImage,
   onDownloadFontPack,
-  onImportFontPack,
   onLoadSystemFonts,
   onRemoveFontPack,
   onSave,
@@ -126,17 +124,6 @@ export function AppearanceSettingsSection({
     (fontPackProgress && fontPackTotalBytes
       ? Math.round((fontPackProgress.downloadedBytes / fontPackTotalBytes) * 100)
       : 0);
-  // 状态胶囊按下载态、已安装、待修复、未安装四态展示。
-  const fontPackPillState = isDownloading
-    ? "downloading"
-    : fontPackStatus?.state ?? "missing";
-  const fontPackStatusText = isDownloading
-    ? t("fontPackStatusDownloading", { percent: fontPackPercent })
-    : fontPackStatus?.state === "ready"
-      ? t("fontPackStatusReady", { version: fontPackStatus.version })
-      : fontPackStatus?.state === "invalid"
-        ? t("fontPackStatusInvalid")
-        : t("fontPackStatusMissing");
 
   return (
     <div className="stack gap-16 settings-appearance-pane">
@@ -198,140 +185,7 @@ export function AppearanceSettingsSection({
               </button>
             </Tooltip>
           </div>
-          <span className={`font-pack-status-pill is-${fontPackPillState}`}>
-            <span aria-hidden="true" className="font-pack-status-dot" />
-            {fontPackStatusText}
-          </span>
-        </div>
-
-        {/* 双栏字体标本卡：已安装时直接用对应字体渲染字形，未安装时展示清晰的角色与字重信息 */}
-        <div className="font-pack-showcase">
-          <div
-            className={`font-pack-specimen-card${isLatinUsingRecommended ? " is-active" : ""}`}
-          >
-            <div className="font-pack-specimen-top">
-              <div className="font-pack-specimen-heading">
-                <span className="font-pack-specimen-name">JetBrains Mono</span>
-                <span className="font-pack-role-tag">{t("fontPackLatinRole")}</span>
-              </div>
-              {isLatinUsingRecommended ? (
-                <span className="font-pack-active-pill">
-                  <Check size={11} />
-                  {t("fontPackFontInUse")}
-                </span>
-              ) : null}
-            </div>
-            <div
-              className="font-pack-specimen-sample"
-              style={
-                fontPackReady
-                  ? { fontFamily: '"JetBrains Mono", monospace' }
-                  : undefined
-              }
-            >
-              0123456789 != =&gt; &#123;&#125;
-            </div>
-            <div className="font-pack-specimen-weights">
-              Light · Regular · Bold
-            </div>
-          </div>
-
-          <div
-            className={`font-pack-specimen-card${isCjkUsingRecommended ? " is-active" : ""}`}
-          >
-            <div className="font-pack-specimen-top">
-              <div className="font-pack-specimen-heading">
-                <span className="font-pack-specimen-name">Maple Mono Normal NF CN</span>
-                <span className="font-pack-role-tag">{t("fontPackCjkRole")}</span>
-              </div>
-              {isCjkUsingRecommended ? (
-                <span className="font-pack-active-pill">
-                  <Check size={11} />
-                  {t("fontPackFontInUse")}
-                </span>
-              ) : null}
-            </div>
-            <div
-              className="font-pack-specimen-sample is-cjk"
-              style={
-                fontPackReady
-                  ? { fontFamily: '"Maple Mono Normal NF CN", sans-serif' }
-                  : undefined
-              }
-            >
-              {t("fontPackCjkSpecimen")}
-            </div>
-            <div className="font-pack-specimen-weights">
-              Light · Regular · Bold
-            </div>
-          </div>
-        </div>
-
-        {isDownloading ? (
-          <div className="font-pack-progress" aria-live="polite">
-            <div className="font-pack-progress-copy">
-              <span>{t("fontPackDownloading")}</span>
-              <span className="font-pack-progress-percent">{fontPackPercent}%</span>
-            </div>
-            <div className="font-pack-progress-track">
-              <div
-                className="font-pack-progress-fill"
-                style={{
-                  width: `${Math.min(100, Math.max(0, fontPackPercent))}%`,
-                }}
-              />
-            </div>
-            <span className="field-hint font-pack-progress-bytes">
-              {t("fontPackDownloadProgress", {
-                downloaded: formatFontPackBytes(fontPackProgress?.downloadedBytes),
-                total: formatFontPackBytes(fontPackTotalBytes),
-              })}
-            </span>
-          </div>
-        ) : null}
-
-        {fontPackError ? (
-          <p className="font-pack-error" role="alert">
-            {fontPackError}
-          </p>
-        ) : null}
-
-        <div className="font-pack-footer">
-          <div className="font-pack-size-meta">
-            <HardDrive size={13} aria-hidden="true" />
-            {fontPackReady ? (
-              <span>
-                {t("fontPackInstalledSize", {
-                  size: formatFontPackBytes(fontPackStatus?.installedSizeBytes),
-                })}
-              </span>
-            ) : (
-              <Tooltip
-                content={t("fontPackInstalledSizeTooltip", {
-                  size: formatFontPackBytes(fontPackStatus?.installedSizeBytes),
-                })}
-                side="top"
-              >
-                <span className="font-pack-size-text">
-                  {t("fontPackDownloadSize", {
-                    size: formatFontPackBytes(fontPackStatus?.downloadSizeBytes),
-                  })}
-                </span>
-              </Tooltip>
-            )}
-          </div>
-
           <div className="font-pack-settings-actions">
-            <Tooltip content={t("fontPackImportTooltip")} side="top">
-              <button
-                className="secondary-button font-pack-action-button"
-                disabled={fontPackBusy}
-                onClick={onImportFontPack}
-                type="button"
-              >
-                <Upload size={14} /> {t("fontPackImport")}
-              </button>
-            </Tooltip>
             {fontPackReady ? (
               <>
                 {!isUsingRecommendedFonts ? (
@@ -373,6 +227,92 @@ export function AppearanceSettingsSection({
             )}
           </div>
         </div>
+
+        {/* 双栏字体标本卡：保持三行等高对齐，透明底纯黑白配色，已安装时直接渲染真实字形 */}
+        <div className="font-pack-showcase">
+          <div
+            className={`font-pack-specimen-card${isLatinUsingRecommended ? " is-active" : ""}`}
+          >
+            <div className="font-pack-specimen-top">
+              <span className="font-pack-specimen-name">JetBrains Mono</span>
+              {isLatinUsingRecommended ? (
+                <span className="font-pack-active-pill">
+                  <Check size={11} />
+                  {t("fontPackFontInUse")}
+                </span>
+              ) : null}
+            </div>
+            <div
+              className="font-pack-specimen-sample"
+              style={
+                fontPackReady
+                  ? { fontFamily: '"JetBrains Mono", monospace' }
+                  : undefined
+              }
+            >
+              0123456789 != =&gt; &#123;&#125;
+            </div>
+            <div className="font-pack-specimen-weights">
+              {t("fontPackLatinRole")} · Light · Regular · Bold
+            </div>
+          </div>
+
+          <div
+            className={`font-pack-specimen-card${isCjkUsingRecommended ? " is-active" : ""}`}
+          >
+            <div className="font-pack-specimen-top">
+              <span className="font-pack-specimen-name">Maple Mono Normal NF CN</span>
+              {isCjkUsingRecommended ? (
+                <span className="font-pack-active-pill">
+                  <Check size={11} />
+                  {t("fontPackFontInUse")}
+                </span>
+              ) : null}
+            </div>
+            <div
+              className="font-pack-specimen-sample is-cjk"
+              style={
+                fontPackReady
+                  ? { fontFamily: '"Maple Mono Normal NF CN", sans-serif' }
+                  : undefined
+              }
+            >
+              {t("fontPackCjkSpecimen")}
+            </div>
+            <div className="font-pack-specimen-weights">
+              {t("fontPackCjkRole")} · Light · Regular · Bold
+            </div>
+          </div>
+        </div>
+
+        {isDownloading ? (
+          <div className="font-pack-progress" aria-live="polite">
+            <div className="font-pack-progress-copy">
+              <span>{t("fontPackDownloading")}</span>
+              <span className="font-pack-progress-percent">{fontPackPercent}%</span>
+            </div>
+            <div className="font-pack-progress-track">
+              <div
+                className="font-pack-progress-fill"
+                style={{
+                  width: `${Math.min(100, Math.max(0, fontPackPercent))}%`,
+                }}
+              />
+            </div>
+            <span className="field-hint font-pack-progress-bytes">
+              {t("fontPackDownloadProgress", {
+                downloaded: formatFontPackBytes(fontPackProgress?.downloadedBytes),
+                total: formatFontPackBytes(fontPackTotalBytes),
+              })}
+            </span>
+          </div>
+        ) : null}
+
+        {fontPackError ? (
+          <p className="font-pack-error" role="alert">
+            {fontPackError}
+          </p>
+        ) : null}
       </section>
 
       <section className="settings-section-block">

@@ -5173,17 +5173,18 @@ body.theme-dark img[src*="kimi.svg"],
   letter-spacing: 0;
 }
 
-/* 推荐字体资源包卡片：以克制的双栏字体标本展示两款官方字体，状态、进度与操作保持清晰层级。 */
+/* 推荐字体资源包卡片：透明底纯黑白配色，保持双栏三行严格对齐与克制层级。 */
 .font-pack-settings-card {
   display: grid;
-  gap: 14px;
+  gap: 12px;
 }
 
 .font-pack-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px 12px;
 }
 
 .font-pack-title-group {
@@ -5212,85 +5213,12 @@ body.theme-dark img[src*="kimi.svg"],
 }
 
 .font-pack-info-trigger:hover {
-  background: var(--app-item-hover-bg);
+  background: rgba(148, 163, 184, 0.14);
   color: var(--app-text);
 }
 
 .font-pack-info-trigger:active {
   transform: scale(0.92);
-}
-
-.font-pack-status-pill {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border: 1px solid rgba(100, 116, 139, 0.24);
-  border-radius: 999px;
-  background: rgba(100, 116, 139, 0.08);
-  color: var(--app-subtle-text);
-  font-size: 0.74rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.2;
-}
-
-.font-pack-status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: #94a3b8;
-}
-
-.font-pack-status-pill.is-ready {
-  border-color: rgba(22, 163, 74, 0.28);
-  background: rgba(22, 163, 74, 0.09);
-  color: #15803d;
-}
-
-.font-pack-status-pill.is-ready .font-pack-status-dot {
-  background: #16a34a;
-  box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.2);
-}
-
-.font-pack-status-pill.is-invalid {
-  border-color: rgba(217, 119, 6, 0.34);
-  background: rgba(245, 158, 11, 0.1);
-  color: #b45309;
-}
-
-.font-pack-status-pill.is-invalid .font-pack-status-dot {
-  background: #d97706;
-  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.2);
-}
-
-.font-pack-status-pill.is-downloading {
-  border-color: rgba(79, 70, 229, 0.3);
-  background: rgba(79, 70, 229, 0.08);
-  color: #4338ca;
-}
-
-.font-pack-status-pill.is-downloading .font-pack-status-dot {
-  background: #4f46e5;
-  animation: font-pack-pulse 1.4s ease-in-out infinite;
-}
-
-@keyframes font-pack-pulse {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.45;
-    transform: scale(0.82);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .font-pack-status-pill.is-downloading .font-pack-status-dot {
-    animation: none;
-  }
 }
 
 .font-pack-showcase {
@@ -5307,41 +5235,36 @@ body.theme-dark img[src*="kimi.svg"],
 
 .font-pack-specimen-card {
   display: grid;
-  gap: 9px;
+  grid-template-rows: auto auto auto;
+  gap: 8px;
   min-width: 0;
   padding: 12px 14px;
   border: 1px solid var(--app-section-border);
   border-radius: 10px;
-  background: var(--app-section-bg);
-  transition: border-color 0.16s ease, background 0.16s ease;
+  background: transparent;
+  transition: border-color 0.16s ease;
 }
 
 .font-pack-specimen-card:hover {
-  border-color: rgba(148, 163, 184, 0.42);
+  border-color: var(--app-control-border);
 }
 
 .font-pack-specimen-card.is-active {
-  border-color: var(--app-active-border);
-  background: rgba(79, 70, 229, 0.045);
+  border-color: rgba(15, 23, 42, 0.24);
+  background: transparent;
 }
 
 .font-pack-specimen-top {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
-}
-
-.font-pack-specimen-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
+  min-height: 22px;
 }
 
 .font-pack-specimen-name {
+  min-width: 0;
   overflow: hidden;
   color: var(--app-text);
   font-size: 0.82rem;
@@ -5350,31 +5273,18 @@ body.theme-dark img[src*="kimi.svg"],
   white-space: nowrap;
 }
 
-.font-pack-role-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border: 1px solid var(--app-section-border);
-  border-radius: 5px;
-  background: transparent;
-  color: var(--app-muted);
-  font-size: 0.68rem;
-  font-weight: 500;
-  line-height: 1.45;
-  white-space: nowrap;
-}
-
 .font-pack-active-pill {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
   gap: 3px;
-  padding: 1px 6px;
+  padding: 1px 7px;
+  border: 1px solid var(--app-control-border);
   border-radius: 999px;
-  background: var(--app-active-bg);
-  color: var(--app-active-text);
+  background: transparent;
+  color: var(--app-text);
   font-size: 0.68rem;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.45;
   white-space: nowrap;
 }
@@ -5396,18 +5306,21 @@ body.theme-dark img[src*="kimi.svg"],
 }
 
 .font-pack-specimen-weights {
+  overflow: hidden;
   color: var(--app-muted);
   font-size: 0.72rem;
   letter-spacing: 0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .font-pack-progress {
   display: grid;
   gap: 6px;
   padding: 10px 12px;
-  border: 1px solid rgba(79, 70, 229, 0.2);
+  border: 1px solid var(--app-section-border);
   border-radius: 9px;
-  background: rgba(79, 70, 229, 0.045);
+  background: transparent;
 }
 
 .font-pack-progress-copy {
@@ -5434,7 +5347,7 @@ body.theme-dark img[src*="kimi.svg"],
 .font-pack-progress-fill {
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, #4f46e5, #6366f1);
+  background: var(--app-text);
   transition: width 0.18s ease-out;
 }
 
@@ -5447,28 +5360,6 @@ body.theme-dark img[src*="kimi.svg"],
   color: #b91c1c;
   font-size: 0.79rem;
   line-height: 1.45;
-}
-
-.font-pack-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 14px;
-  padding-top: 2px;
-}
-
-.font-pack-size-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--app-muted);
-  font-size: 0.78rem;
-  font-variant-numeric: tabular-nums;
-}
-
-.font-pack-size-text {
-  cursor: help;
 }
 
 .font-pack-settings-actions {
@@ -5484,7 +5375,7 @@ body.theme-dark img[src*="kimi.svg"],
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 32px;
+  min-height: 30px;
   padding: 0 12px;
   font-size: 0.8rem;
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, filter 0.15s ease, transform 0.08s ease;
@@ -5495,35 +5386,9 @@ body.theme-dark img[src*="kimi.svg"],
   transform: translateY(1px);
 }
 
-.app-shell.theme-dark .font-pack-status-pill.is-ready {
-  border-color: rgba(74, 222, 128, 0.28);
-  background: rgba(22, 163, 74, 0.15);
-  color: #86efac;
-}
-
-.app-shell.theme-dark .font-pack-status-pill.is-invalid {
-  border-color: rgba(251, 191, 36, 0.3);
-  background: rgba(245, 158, 11, 0.15);
-  color: #fcd34d;
-}
-
-.app-shell.theme-dark .font-pack-status-pill.is-downloading {
-  border-color: rgba(129, 140, 248, 0.36);
-  background: rgba(99, 102, 241, 0.18);
-  color: #c7d2fe;
-}
-
-.app-shell.theme-dark .font-pack-specimen-card:hover {
-  border-color: rgba(148, 163, 184, 0.32);
-}
-
 .app-shell.theme-dark .font-pack-specimen-card.is-active {
-  background: rgba(99, 102, 241, 0.11);
-}
-
-.app-shell.theme-dark .font-pack-progress {
-  border-color: rgba(129, 140, 248, 0.26);
-  background: rgba(99, 102, 241, 0.1);
+  border-color: rgba(226, 232, 240, 0.26);
+  background: transparent;
 }
 
 .app-shell.theme-dark .font-pack-error {

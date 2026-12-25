@@ -87,7 +87,6 @@ export function SettingsModal({
     connections,
     downloadFontPack,
     fontPackStatus,
-    importFontPack,
     installUpdate,
     settings,
     testWebdavConnection,
@@ -107,7 +106,6 @@ export function SettingsModal({
       connections: state.connections,
       downloadFontPack: state.downloadFontPack,
       fontPackStatus: state.fontPackStatus,
-      importFontPack: state.importFontPack,
       installUpdate: state.installUpdate,
       settings: state.settings,
       testWebdavConnection: state.testWebdavConnection,
@@ -147,7 +145,7 @@ export function SettingsModal({
   // 本机已安装字体列表用于剔除不存在的推荐项，并限制英文字体下拉只展示真实等宽字体。
   const [systemFonts, setSystemFonts] = useState<SystemFontFamily[]>([]);
   const [systemFontsLoaded, setSystemFontsLoaded] = useState(false);
-  const [fontPackActionRunning, setFontPackActionRunning] = useState<'download' | 'import' | 'remove' | ''>('');
+  const [fontPackActionRunning, setFontPackActionRunning] = useState<'download' | 'remove' | ''>('');
   const [fontPackDownloadProgress, setFontPackDownloadProgress] = useState<DownloadProgress | null>(null);
   const [fontPackError, setFontPackError] = useState<string | null>(null);
   // AI 端点草稿：与其它设置一样先在本地编辑，点击保存才落盘。
@@ -394,28 +392,6 @@ export function SettingsModal({
     } finally {
       setFontPackActionRunning('');
       setFontPackDownloadProgress(null);
-    }
-  };
-
-  const handleImportFontPack = async () => {
-    const sourcePath = await openFileDialog({
-      multiple: false,
-      filters: [{ name: 'MyTerminal Font Pack', extensions: ['zip'] }],
-    });
-    if (!sourcePath || Array.isArray(sourcePath)) {
-      return;
-    }
-    setFontPackActionRunning('import');
-    setFontPackError(null);
-    try {
-      await importFontPack(sourcePath);
-      await applyRecommendedFontsToSettings();
-      showSettingsFeedback('success', t('fontPackActionImported'));
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      setFontPackError(translateFontPackError(reason, draftSettings.uiLanguage));
-    } finally {
-      setFontPackActionRunning('');
     }
   };
 
@@ -1025,7 +1001,6 @@ export function SettingsModal({
                 onChooseLocalBackgroundImage={handleLocalBackgroundImage}
                 onLoadSystemFonts={loadSystemFontsOnce}
                 onDownloadFontPack={() => void handleDownloadFontPack()}
-                onImportFontPack={() => void handleImportFontPack()}
                 onRemoveFontPack={() => void handleRemoveFontPack()}
                 onSave={persistSettingsWithFeedback}
                 onUpdate={updateDraftSettings}
