@@ -314,7 +314,18 @@ fn setup(
     let mut installed = false;
     let mut outdated = false;
     let mut legacy = false;
+    let mut disabled = None;
     if let Some(mut current) = existing.clone() {
+        // Antigravity 保存配置时会省略默认的 stdio 类型，并写入客户端启停状态。
+        // 只兼容这两种等价变换，其他字段仍参与归属校验，非法类型不能绕过冲突保护。
+        if path.ends_with("mcp_config.json") {
+            if let Some(server) = current.as_object_mut() {
+                server.entry("type").or_insert_with(|| json!("stdio"));
+                if server.get("disabled").is_some_and(Value::is_boolean) {
+                    disabled = server.remove("disabled");
+                }
+            }
+        }
         let tag = current
             .get_mut("env")
             .and_then(Value::as_object_mut)
@@ -364,6 +375,10 @@ fn setup(
                         || matches!(action, SkillAction::Update) && (installed || legacy)) =>
             {
                 desired["env"][OWNER] = json!(crypto.encrypt_local(&fingerprint(path, &desired)?)?);
+                // 客户端开关不属于启动参数，签入标准配置后再原样保留用户的选择。
+                if let Some(value) = disabled {
+                    desired["disabled"] = value;
+                }
                 Some(desired)
             }
             _ => return Err(invalid()),
@@ -605,6 +620,55 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_keeps_client_switch_across_rewrites_and_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let crypto = CryptoService::new(home.join("key")).unwrap();
+        for name in ["mcp_config.json", ".claude.json"] {
+            let path = home.join(name);
+            let run = |bin: &str, action| setup(&path, Some(Path::new(bin)), home, action, &crypto);
+            let read =
+                || serde_json::from_str::<Value>(&fs::read_to_string(&path).unwrap()).unwrap();
+            run("old", Install).unwrap();
+            let mut config = read();
+            let server = &mut config["mcpServers"][NAME];
+            server.as_object_mut().unwrap().remove("type");
+            server["disabled"] = json!(false);
+            fs::write(&path, config.to_string()).unwrap();
+            if name == ".claude.json" {
+                assert!(run("old", Inspect).unwrap().conflict);
+                continue;
+            }
+            let state = run("old", Inspect).unwrap();
+            assert!(state.installed && !state.outdated && !state.conflict);
+            config["mcpServers"][NAME]["disabled"] = json!(true);
+            fs::write(&path, config.to_string()).unwrap();
+            run("new", Refresh).unwrap();
+            let updated = read();
+            assert_eq!(updated["mcpServers"][NAME]["disabled"], true);
+            assert_eq!(updated["mcpServers"][NAME]["command"], "new");
+            assert!(run("new", Inspect).unwrap().installed);
+            for (key, value) in [
+                ("disabled", json!("false")),
+                ("type", json!("http")),
+                ("command", json!("custom")),
+                ("extra", json!(true)),
+            ] {
+                let mut edited = updated.clone();
+                edited["mcpServers"][NAME][key] = value;
+                fs::write(&path, edited.to_string()).unwrap();
+                assert!(run("new", Inspect).unwrap().conflict);
+                assert!(run("new", Uninstall).is_err());
+                assert!(run("new", Update).is_err());
+                assert_eq!(read(), edited);
+            }
+            fs::write(&path, updated.to_string()).unwrap();
+            run("new", Uninstall).unwrap();
+            assert!(read()["mcpServers"].get(NAME).is_none());
+        }
+    }
+
+    #[test]
     fn legacy_runtime_requires_explicit_update_and_exact_template() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join(".myterminal-data");
@@ -629,6 +693,18 @@ mod tests {
             let original = setup(&path, Some(&old), home, Inspect, &crypto)
                 .unwrap()
                 .content;
+            // 复现旧版 Antigravity 的无凭据、无 type 且显式启用的实际配置。
+            let original = if name == "mcp_config.json" {
+                let mut doc: Value = serde_json::from_str(&original).unwrap();
+                doc["mcpServers"][NAME]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("type");
+                doc["mcpServers"][NAME]["disabled"] = json!(false);
+                doc.to_string()
+            } else {
+                original
+            };
             fs::write(&path, &original).unwrap();
             let state = run(Inspect).unwrap();
             assert!(state.outdated && !state.installed && !state.conflict);

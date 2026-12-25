@@ -111,7 +111,9 @@ export function CliSettingsSection({ t, feedback, mcp }: Props) {
                 <Trash2 size={14} /> {t(mcp ? 'mcpRemove' : 'cliUninstall')}
               </button>
             )}
-            {(!setup?.installed || setup.outdated) && (
+            {mcp && setup?.conflict ? (
+              <span className="settings-helper-text">{t('mcpUnmanaged')}</span>
+            ) : (!setup?.installed || setup.outdated) && (
               <button className="secondary-button slim" type="button" onClick={() => void changeInstallation()}
                 disabled={busy || confirming || !setup || setup.conflict || !available}>
                 {setup?.outdated ? <RefreshCw size={14} /> : <Download size={14} />}

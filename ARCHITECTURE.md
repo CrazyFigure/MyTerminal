@@ -140,7 +140,7 @@ src-tauri/src/
 
 ## MCP Bridge 接入
 
-设置页可为 Codex（`~/.codex/config.toml`）、Claude Code（`~/.claude.json`）和 Antigravity（`~/.gemini/config/mcp_config.json`）安装、更新或移除用户级 MCP 配置。直接安装时在 `myterminal` 服务的环境变量中写入本机生成的归属凭据。更新和移除前校验配置路径与服务内容，无凭据的旧配置仅在完整匹配模板且通过运行时目录和文件指纹校验后允许手动更新，更新前禁止删除。自定义配置或凭据失效时保留原项。其他客户端仍可复制 JSON 手动配置。
+设置页可为 Codex（`~/.codex/config.toml`）、Claude Code（`~/.claude.json`）和 Antigravity（`~/.gemini/config/mcp_config.json`）安装、更新或移除用户级 MCP 配置。直接安装时在 `myterminal` 服务的环境变量中写入本机生成的归属凭据。更新和移除前校验配置路径与服务内容，无凭据的旧配置仅在完整匹配模板且通过运行时目录和文件指纹校验后允许手动更新，更新前禁止删除。Antigravity 省略默认的 stdio 类型或切换启用状态不影响归属校验，更新时保留启停状态。自定义配置或凭据失效时保留原项。其他客户端仍可复制 JSON 手动配置。
 
 MCP Bridge 的面向用户介绍只在两份 `README` 中保留功能点，工作方式、客户端配置与工具清单属于接入参考，集中记录在本节。
 
