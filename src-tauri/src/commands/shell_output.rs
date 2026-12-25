@@ -770,6 +770,19 @@ mod shell_output_filter_tests {
     use super::*;
 
     #[test]
+    fn heredoc_waits_for_primary_prompt_before_agent_input() {
+        let agent_pty = Arc::new(Mutex::new(AgentPtyState {
+            at_prompt: true,
+            ..Default::default()
+        }));
+        let signal = Arc::new(Condvar::new());
+        track_user_input_activity(&agent_pty, &signal, b"cat <<'V12SQL'\rselect 1;\r");
+        assert!(!agent_pty.lock().unwrap().at_prompt);
+        publish_agent_pty_progress(&agent_pty, &signal, vec![], false, true, false);
+        assert!(agent_pty.lock().unwrap().at_prompt);
+    }
+
+    #[test]
     fn keeps_agent_input_guard_dirty_during_backslash_continuation() {
         let agent_pty = Arc::new(Mutex::new(AgentPtyState::default()));
         let signal = Arc::new(Condvar::new());

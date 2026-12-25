@@ -171,6 +171,8 @@ pub(super) fn track_user_input_activity(
     for byte in data {
         match byte {
             b'\r' | b'\n' => {
+                // 回车也可能进入引号或 here-document 续行，只有新主提示符能确认空闲。
+                pty.at_prompt = false;
                 // Shell 只把奇数个行尾反斜杠中的最后一个用于续行；偶数个表示反斜杠自身已被转义。
                 pty.user_line_dirty = pty.user_line_trailing_backslashes % 2 == 1;
                 pty.user_line_trailing_backslashes = 0;

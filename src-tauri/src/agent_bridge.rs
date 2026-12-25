@@ -1180,18 +1180,23 @@ pub fn run_agent_command(
     // 优先在用户可见的终端标签里执行；拿不到可注入的终端时如实记录原因并回退隐藏通道。
     // 多行、长命令和控制字符无法安全注入交互终端（逐行提交、快捷键或输入截断）。
     // 在原有审批完成后直接走 SSH exec，保留脚本的引号、注释与 here-document 边界。
-    let requires_exec = payload.script_input
-        || payload.command.len() + cwd.len() > 2048
-        || payload.command.chars().chain(cwd.chars()).any(char::is_control);
-    let fallback_reason = if settings.visible_execution && requires_exec {
-        Some("脚本、长命令或控制字符需要使用 SSH exec 通道".into())
-    } else if settings.visible_execution {
-        match run_agent_command_in_terminal(runtime, &session, payload, &cwd, timeout, settings) {
+    let fallback_reason = if !settings.visible_execution {
+        Some("设置中已关闭“在终端中执行”".to_string())
+    } else if let Some(wrapped) =
+        wrap_command_for_terminal(&payload.command, &cwd, payload.script_input)
+    {
+        match run_agent_command_in_terminal(
+            runtime, &session, payload, &cwd, &wrapped, timeout, settings,
+        ) {
             Ok(result) => return Ok(result),
+            // 已写入 PTY 的命令可能已产生副作用，禁止在独立 SSH 通道重放。
+            Err(reason @ VisibleExecUnavailable::Unconfirmed) => {
+                return Err(AppError::Ssh(reason.to_string()));
+            }
             Err(reason) => Some(reason.to_string()),
         }
     } else {
-        Some("设置中已关闭“在终端中执行”".to_string())
+        Some("脚本、长命令或控制字符需要使用 SSH exec 通道".into())
     };
 
     let ssh_session = connect_ssh(&connection)?;
@@ -1222,8 +1227,8 @@ enum VisibleExecUnavailable {
     AlternateScreen,
     /// 终端被用户输入或另一条 agent 命令占用，等待超时。
     Busy,
-    /// 注入后等待命令开始标记超时，shell 可能已失去钩子。
-    BeginTimeout,
+    /// 注入后无法确认是否执行，禁止自动重试。
+    Unconfirmed,
 }
 
 impl std::fmt::Display for VisibleExecUnavailable {
@@ -1234,7 +1239,7 @@ impl std::fmt::Display for VisibleExecUnavailable {
             Self::NoCommandBoundary => "该终端的 Shell 不支持命令边界协议（需要 zsh 或 bash 4.4+）",
             Self::AlternateScreen => "终端前台正在运行全屏程序",
             Self::Busy => "终端正被使用中（用户正在输入或有命令在运行）",
-            Self::BeginTimeout => "终端未响应命令开始标记",
+            Self::Unconfirmed => "命令已发送到终端，但无法确认是否执行，未自动重试，请核对执行结果",
         };
         formatter.write_str(message)
     }
@@ -1250,12 +1255,13 @@ const VISIBLE_EXEC_BEGIN_TIMEOUT: Duration = Duration::from_secs(10);
 const VISIBLE_EXEC_USER_IDLE: Duration = Duration::from_millis(750);
 
 /// 在用户可见的终端标签里执行一条 agent 命令，并精确回收 stdout 与退出码。
-/// 任何一步不满足条件都返回 Err，由调用方回退隐藏通道——绝不为了“可见”而牺牲正确性。
+/// 仅在命令尚未发送时允许调用方回退隐藏通道。
 fn run_agent_command_in_terminal(
     runtime: &AgentBridgeRuntime,
     session: &AgentSession,
     payload: &RunCommandRequest,
     cwd: &str,
+    wrapped: &str,
     timeout: Duration,
     settings: &AgentBridgeSettings,
 ) -> Result<AgentCommandResult, VisibleExecUnavailable> {
@@ -1276,8 +1282,6 @@ fn run_agent_command_in_terminal(
 
     let run_id = uuid::Uuid::new_v4().to_string();
     let started_at = now_rfc3339();
-    // cwd 用子 shell 包裹，命令执行完不会改变用户终端所在目录，语义与隐藏通道一致。
-    let wrapped = wrap_command_for_terminal(&payload.command, cwd);
 
     let outcome = {
         // RAII 租约保证任何提前返回、超时或 panic 都会把终端复位为空闲并解除捕获武装。
@@ -1287,9 +1291,9 @@ fn run_agent_command_in_terminal(
             &state,
             &app_handle,
             &terminal_session_id,
-            &wrapped,
+            wrapped,
         );
-        lease.run(&wrapped, timeout)?
+        lease.run(wrapped, timeout)?
     };
 
     let max_output_bytes = settings.max_output_bytes.max(1024);
@@ -1555,6 +1559,8 @@ impl TerminalExecLease {
                 && user_idle
                 && !guard.user_line_dirty
             {
+                // 必须等新的主提示符到达才能再次注入，续行提示符不算空闲。
+                guard.at_prompt = false;
                 guard.phase = AgentPtyPhase::AwaitingBegin;
                 guard.active = Some(AgentPtyRun::default());
                 break;
@@ -1589,6 +1595,7 @@ impl TerminalExecLease {
         self.control_tx
             .send(SessionControl::SetAgentCapture(true))
             .map_err(|_| VisibleExecUnavailable::NoTerminal("终端已断开".into()))?;
+        let sent_at = Instant::now();
         // 命令与回车合并成一条消息写入，避免与用户按键在 pending_input 中交错。
         self.control_tx
             .send(SessionControl::AgentInput(format!("{wrapped_command}\n")))
@@ -1599,7 +1606,7 @@ impl TerminalExecLease {
         let mut guard = self
             .agent_pty
             .lock()
-            .map_err(|_| VisibleExecUnavailable::Busy)?;
+            .map_err(|_| VisibleExecUnavailable::Unconfirmed)?;
         let mut aborted = false;
         let mut abort_sent = false;
 
@@ -1615,9 +1622,16 @@ impl TerminalExecLease {
             }
 
             let now = Instant::now();
-            // 命令始终没开始执行，说明 shell 钩子已失效（例如命令自行覆盖了 PROMPT_COMMAND）。
-            if guard.phase == AgentPtyPhase::AwaitingBegin && now >= begin_deadline {
-                return Err(VisibleExecUnavailable::BeginTimeout);
+            // 缺少开始标记时可能卡在续行。用户已接管或主提示符已恢复时不再发送中断。
+            if guard.phase == AgentPtyPhase::AwaitingBegin && now >= begin_deadline.min(run_deadline)
+            {
+                if !guard.at_prompt
+                    && !guard.alternate_screen_active
+                    && !guard.last_user_input_at.is_some_and(|at| at >= sent_at)
+                {
+                    let _ = self.control_tx.send(SessionControl::AgentInput("\u{3}".into()));
+                }
+                return Err(VisibleExecUnavailable::Unconfirmed);
             }
 
             if now >= run_deadline {
@@ -1653,7 +1667,7 @@ impl TerminalExecLease {
             let (next_guard, _timeout) = self
                 .signal
                 .wait_timeout(guard, wait)
-                .map_err(|_| VisibleExecUnavailable::Busy)?;
+                .map_err(|_| VisibleExecUnavailable::Unconfirmed)?;
             guard = next_guard;
         }
     }
@@ -1673,14 +1687,26 @@ impl Drop for TerminalExecLease {
     }
 }
 
-/// 把命令包进子 shell 并附带 cwd，保证执行完不改变用户终端的当前目录。
-fn wrap_command_for_terminal(command: &str, cwd: &str) -> String {
-    let trimmed_cwd = cwd.trim();
-    if uses_default_shell_directory(trimmed_cwd) {
-        format!("( {command} )")
-    } else {
-        format!("( cd {} && {command} )", shell_quote(trimmed_cwd))
+/// 只向交互终端提交一条语法完整的输入，脚本及超长输入交给独立 SSH 通道。
+fn wrap_command_for_terminal(command: &str, cwd: &str, script_input: bool) -> Option<String> {
+    const MAX_TERMINAL_BYTES: usize = 2048;
+    if script_input
+        || command.len() + cwd.len() > MAX_TERMINAL_BYTES
+        || command.chars().chain(cwd.chars()).any(char::is_control)
+    {
+        return None;
     }
+
+    // 交互 Shell 只解析固定外壳。子 Shell 内再解析原文，注释、未闭合引号等不会吞掉右括号。
+    // 前置空格避免以 '-' 开头的命令被 eval 识别成选项。
+    let quoted = shell_quote(&format!(" {command}"));
+    let wrapped = if uses_default_shell_directory(cwd.trim()) {
+        format!("( eval {quoted} )")
+    } else {
+        format!("( cd {} && eval {quoted} )", shell_quote(cwd.trim()))
+    };
+    // 单引号转义可能显著扩大输入，按实际写入长度再次判断。
+    (wrapped.len() <= MAX_TERMINAL_BYTES).then_some(wrapped)
 }
 
 fn command_with_cwd(command: &str, cwd: &str) -> String {
@@ -1874,11 +1900,55 @@ mod tests {
     }
 
     #[test]
+    fn terminal_rejects_scripts_and_oversized_escaped_input() {
+        let script = "cat <<'V12SQL'\nselect 1;\nV12SQL";
+        assert!(wrap_command_for_terminal(script, "/tmp", false).is_none());
+        assert!(wrap_command_for_terminal("pwd", "~", true).is_none());
+        assert!(wrap_command_for_terminal("pwd", "/tmp\r", false).is_none());
+        assert!(wrap_command_for_terminal(&"'".repeat(500), "~", false).is_none());
+    }
+
+    #[test]
+    fn terminal_keeps_comments_and_unclosed_quotes_inside_eval() {
+        assert_eq!(
+            wrap_command_for_terminal("echo ok # comment", "~", false).unwrap(),
+            "( eval ' echo ok # comment' )"
+        );
+        assert_eq!(
+            wrap_command_for_terminal("echo '", "~", false).unwrap(),
+            "( eval ' echo '\"'\"'' )"
+        );
+    }
+
+    #[test]
+    fn missing_begin_interrupts_once_without_retrying() {
+        let (control_tx, rx) = std::sync::mpsc::channel();
+        let lease = TerminalExecLease {
+            agent_pty: Arc::new(Mutex::new(AgentPtyState {
+                phase: AgentPtyPhase::AwaitingBegin,
+                ..Default::default()
+            })),
+            signal: Arc::new(Condvar::new()),
+            control_tx,
+        };
+        assert!(matches!(
+            lease.run("pwd", Duration::ZERO),
+            Err(VisibleExecUnavailable::Unconfirmed)
+        ));
+        drop(lease);
+        assert!(matches!(rx.recv().unwrap(), SessionControl::SetAgentCapture(true)));
+        assert!(matches!(rx.recv().unwrap(), SessionControl::AgentInput(s) if s == "pwd\n"));
+        assert!(matches!(rx.recv().unwrap(), SessionControl::AgentInput(s) if s == "\u{3}"));
+        assert!(matches!(rx.recv().unwrap(), SessionControl::SetAgentCapture(false)));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn terminal_command_keeps_dot_cwd_wrapper() {
         // 点目录也显式进入 cwd 包装；同一段包装代码同时用于实际执行和终端展示。
         assert_eq!(
-            wrap_command_for_terminal("docker ps", "."),
-            "( cd '.' && docker ps )"
+            wrap_command_for_terminal("docker ps", ".", false).unwrap(),
+            "( cd '.' && eval ' docker ps' )"
         );
     }
 
@@ -1886,8 +1956,8 @@ mod tests {
     fn visible_command_keeps_explicit_cwd() {
         // 指定目录仍需在子 Shell 内切换，并正确引用包含空格的路径。
         assert_eq!(
-            wrap_command_for_terminal("docker ps", "/opt/my app"),
-            "( cd '/opt/my app' && docker ps )"
+            wrap_command_for_terminal("docker ps", "/opt/my app", false).unwrap(),
+            "( cd '/opt/my app' && eval ' docker ps' )"
         );
     }
 
