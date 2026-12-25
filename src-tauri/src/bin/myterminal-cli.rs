@@ -1,4 +1,5 @@
-#[path = "cli/input.rs"]
+// 辅助模块放在 bin 目录外，避免 Tauri 将子目录识别为独立的可执行文件。
+#[path = "../cli_input.rs"]
 mod input;
 
 use std::{
