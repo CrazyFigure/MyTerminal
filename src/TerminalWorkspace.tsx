@@ -126,6 +126,8 @@ export function TerminalWorkspace({
   onUpdateSettings,
   liveSessionIds,
 }: Props) {
+  // 监听字体包激活状态，确保在设置页下载或删除字体包后，已打开的终端标签即时刷新字符网格。
+  const fontPackStatus = useAppStore((state) => state.fontPackStatus);
   const [terminalContextMenu, setTerminalContextMenu] = useState<{ x: number; y: number; selectedText: string } | null>(null);
   // 重复打开只聚焦并选中已有关键词，切换标签时随本格面板一起关闭。
   const [searchRequest, setSearchRequest] = useState(0);
@@ -331,7 +333,7 @@ export function TerminalWorkspace({
       settings.shellLatinFontFamily ?? settings.shellFontFamily,
       settings.shellCjkFontFamily ?? settings.shellFontFamily,
     ),
-    [settings.shellCjkFontFamily, settings.shellFontFamily, settings.shellLatinFontFamily],
+    [settings.shellCjkFontFamily, settings.shellFontFamily, settings.shellLatinFontFamily, fontPackStatus],
   );
   terminalLineWrapModeRef.current = effectiveTerminalLineWrapMode;
   terminalScrollbackRowsRef.current = terminalScrollbackRows;

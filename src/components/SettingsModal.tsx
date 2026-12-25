@@ -33,8 +33,11 @@ import { isTauriRuntime } from '../app/runtime';
 import { translateUpdateCheckError } from '../app/updates';
 import { updateRepositories, updateReleasePage } from '../domain/settings/updateChannel';
 import {
+  hasPackagedFontReference,
+  isUninstalledPackagedFont,
+  recommendedCjkFontFamily,
+  recommendedLatinFontFamily,
   resolveSystemFontFallback,
-  shouldPromptForFontPack,
   translateFontPackError,
 } from '../app/fontPack';
 import { FloatingToast, type FloatingToastTone } from '../shared/ui/FloatingToast';
@@ -360,12 +363,30 @@ export function SettingsModal({
     }
   };
 
+  // 仅更新并持久化终端推荐字体字段，避免把设置页里其它尚未保存的草稿意外落盘。
+  const applyRecommendedFontsToSettings = async () => {
+    const currentSettings = useAppStore.getState().settings;
+    const saved = await persistSettings({
+      ...currentSettings,
+      shellLatinFontFamily: recommendedLatinFontFamily,
+      shellCjkFontFamily: recommendedCjkFontFamily,
+      shellFontFamily: `${recommendedLatinFontFamily}, ${recommendedCjkFontFamily}`,
+    });
+    setDraftSettings((current) => ({
+      ...current,
+      shellLatinFontFamily: saved.shellLatinFontFamily,
+      shellCjkFontFamily: saved.shellCjkFontFamily,
+      shellFontFamily: saved.shellFontFamily,
+    }));
+  };
+
   const handleDownloadFontPack = async () => {
     setFontPackActionRunning('download');
     setFontPackDownloadProgress(null);
     setFontPackError(null);
     try {
       await downloadFontPack();
+      await applyRecommendedFontsToSettings();
       showSettingsFeedback('success', t('fontPackActionInstalled'));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -388,12 +409,24 @@ export function SettingsModal({
     setFontPackError(null);
     try {
       await importFontPack(sourcePath);
+      await applyRecommendedFontsToSettings();
       showSettingsFeedback('success', t('fontPackActionImported'));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       setFontPackError(translateFontPackError(reason, draftSettings.uiLanguage));
     } finally {
       setFontPackActionRunning('');
+    }
+  };
+
+  const handleApplyRecommendedFonts = async () => {
+    setFontPackError(null);
+    try {
+      await applyRecommendedFontsToSettings();
+      showSettingsFeedback('success', t('fontPackActionApplied'));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      setFontPackError(translateFontPackError(reason, draftSettings.uiLanguage));
     }
   };
 
@@ -406,20 +439,47 @@ export function SettingsModal({
     try {
       const installedFonts = (await loadSystemFonts()).map(({ family }) => family);
       await removeFontPack();
-      // 只保存字体字段，不能把设置弹窗中其它尚未保存的草稿一起意外落盘。
-      if (shouldPromptForFontPack(settings, installedFonts)) {
+      // 删除后仅回落引用了已移除字体的设置项，避免把设置弹窗中其它尚未保存的草稿一起意外落盘。
+      const currentSettings = useAppStore.getState().settings;
+      if (hasPackagedFontReference(currentSettings, installedFonts)) {
         const fallback = resolveSystemFontFallback(installedFonts);
+        const nextShellLatin = isUninstalledPackagedFont(currentSettings.shellLatinFontFamily, installedFonts)
+          ? fallback.latin
+          : currentSettings.shellLatinFontFamily;
+        const nextShellCjk = isUninstalledPackagedFont(currentSettings.shellCjkFontFamily, installedFonts)
+          ? fallback.cjk
+          : currentSettings.shellCjkFontFamily;
+        const nextAgentLatin = isUninstalledPackagedFont(currentSettings.agentChatLatinFontFamily, installedFonts)
+          ? undefined
+          : currentSettings.agentChatLatinFontFamily;
+        const nextAgentCjk = isUninstalledPackagedFont(currentSettings.agentChatCjkFontFamily, installedFonts)
+          ? undefined
+          : currentSettings.agentChatCjkFontFamily;
+        const nextUiLatin = isUninstalledPackagedFont(currentSettings.uiLatinFontFamily, installedFonts)
+          ? undefined
+          : currentSettings.uiLatinFontFamily;
+        const nextUiCjk = isUninstalledPackagedFont(currentSettings.uiCjkFontFamily, installedFonts)
+          ? undefined
+          : currentSettings.uiCjkFontFamily;
         const saved = await persistSettings({
-          ...settings,
-          shellLatinFontFamily: fallback.latin,
-          shellCjkFontFamily: fallback.cjk,
-          shellFontFamily: `${fallback.latin}, ${fallback.cjk}`,
+          ...currentSettings,
+          shellLatinFontFamily: nextShellLatin,
+          shellCjkFontFamily: nextShellCjk,
+          shellFontFamily: `${nextShellLatin}, ${nextShellCjk}`,
+          agentChatLatinFontFamily: nextAgentLatin,
+          agentChatCjkFontFamily: nextAgentCjk,
+          uiLatinFontFamily: nextUiLatin,
+          uiCjkFontFamily: nextUiCjk,
         });
         setDraftSettings((current) => ({
           ...current,
           shellLatinFontFamily: saved.shellLatinFontFamily,
           shellCjkFontFamily: saved.shellCjkFontFamily,
           shellFontFamily: saved.shellFontFamily,
+          agentChatLatinFontFamily: saved.agentChatLatinFontFamily,
+          agentChatCjkFontFamily: saved.agentChatCjkFontFamily,
+          uiLatinFontFamily: saved.uiLatinFontFamily,
+          uiCjkFontFamily: saved.uiCjkFontFamily,
         }));
       }
       showSettingsFeedback('success', t('fontPackActionRemoved'));
@@ -961,6 +1021,7 @@ export function SettingsModal({
                 fontPackProgress={fontPackDownloadProgress}
                 fontPackStatus={fontPackStatus}
                 latinOptions={latinSelectOptions}
+                onApplyRecommendedFonts={() => void handleApplyRecommendedFonts()}
                 onChooseLocalBackgroundImage={handleLocalBackgroundImage}
                 onLoadSystemFonts={loadSystemFontsOnce}
                 onDownloadFontPack={() => void handleDownloadFontPack()}

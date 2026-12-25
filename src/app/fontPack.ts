@@ -61,24 +61,68 @@ const packagedFontLookup = new Set(
   packagedTerminalFontFamilies.map((fontFamily) => fontFamily.toLowerCase()),
 );
 
+// 官方推荐字体包默认启用的中英文字体族名，与 font_pack.rs 注册的别名保持一致。
+export const recommendedLatinFontFamily = 'JetBrains Mono';
+export const recommendedCjkFontFamily = 'Maple Mono Normal NF CN';
+
+const recommendedLatinFontLookup = new Set([
+  'jetbrains mono',
+  'jetbrains mono light',
+]);
+
+const recommendedCjkFontLookup = new Set([
+  'maple mono normal nf cn',
+  'maple mono normal nf cn light',
+  'maple mono normal nf cn regular',
+]);
+
+const normalizeFontName = (fontFamily: string) =>
+  fontFamily.trim().replace(/^['"]|['"]$/g, '').toLowerCase();
+
 export const isPackagedFontFamily = (fontFamily: string) =>
-  packagedFontLookup.has(fontFamily.trim().replace(/^['"]|['"]$/g, '').toLowerCase());
+  packagedFontLookup.has(normalizeFontName(fontFamily));
+
+// 判断字体族是否属于官方推荐的西文字体（含 Light 变体）。
+export const isRecommendedLatinFontFamily = (fontFamily: string) =>
+  recommendedLatinFontLookup.has(normalizeFontName(fontFamily));
+
+// 判断字体族是否属于官方推荐的中文字体（含 Light / Regular 变体）。
+export const isRecommendedCjkFontFamily = (fontFamily: string) =>
+  recommendedCjkFontLookup.has(normalizeFontName(fontFamily));
 
 const buildInstalledFontLookup = (installedFonts: readonly string[]) =>
   new Map(installedFonts.map((fontFamily) => [fontFamily.toLowerCase(), fontFamily]));
 
-/** 只有当前配置确实依赖字体包且系统中没有同名字体时才提示，避免给自定义字体用户制造无用下载。 */
-export const shouldPromptForFontPack = (
+// 判断单个配置项是否引用了系统未安装的字体包字体，删除字体包时用于决定是否回落。
+export const isUninstalledPackagedFont = (
+  fontFamily: string | undefined,
+  installedFonts: readonly string[],
+) => {
+  if (!fontFamily) {
+    return false;
+  }
+  const normalized = normalizeFontName(fontFamily);
+  if (!packagedFontLookup.has(normalized)) {
+    return false;
+  }
+  const installed = buildInstalledFontLookup(installedFonts);
+  return !installed.has(normalized);
+};
+
+// 检测当前设置（终端、AI 对话、界面 UI）是否引用了系统未安装的字体包字体。
+export const hasPackagedFontReference = (
   settings: AppSettings,
   installedFonts: readonly string[],
 ) => {
-  const installed = buildInstalledFontLookup(installedFonts);
-  const configured = [settings.shellLatinFontFamily, settings.shellCjkFontFamily]
-    .filter(Boolean);
-  return configured.some((fontFamily) => {
-    const normalized = fontFamily.trim().replace(/^['"]|['"]$/g, '').toLowerCase();
-    return packagedFontLookup.has(normalized) && !installed.has(normalized);
-  });
+  const configured = [
+    settings.shellLatinFontFamily,
+    settings.shellCjkFontFamily,
+    settings.agentChatLatinFontFamily,
+    settings.agentChatCjkFontFamily,
+    settings.uiLatinFontFamily,
+    settings.uiCjkFontFamily,
+  ];
+  return configured.some((fontFamily) => isUninstalledPackagedFont(fontFamily, installedFonts));
 };
 
 const chooseInstalledFont = (
