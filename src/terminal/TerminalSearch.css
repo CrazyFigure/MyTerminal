@@ -42,10 +42,31 @@
   box-shadow: none;
 }
 
-.terminal-search-bar output {
+.terminal-search-counter {
+  display: flex;
+  align-items: center;
+  gap: 2px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   margin-right: 4px;
+}
+
+.terminal-search-counter input {
+  flex: none;
+  box-sizing: border-box;
+  font: inherit;
+  text-align: center;
+  border: 1px solid var(--app-card-border);
+  border-radius: 4px;
+  background: var(--app-input-bg);
+}
+
+.terminal-search-counter input:hover {
+  background: var(--app-item-hover-bg);
+}
+
+.terminal-search-counter input:focus {
+  border-color: var(--app-control-accent);
 }
 
 .terminal-search-bar button {
@@ -78,8 +99,8 @@
   .terminal-search-bar { gap: 1px; padding-left: 4px; }
 }
 
-@container (max-width: 190px) {
+@container (max-width: 220px) {
   .terminal-search-bar { flex-wrap: wrap; justify-content: flex-end; }
-  .terminal-search-bar input { flex-basis: 100%; }
-  .terminal-search-bar output { margin-right: auto; }
+  .terminal-search-bar > input { flex-basis: 100%; }
+  .terminal-search-counter { margin-right: auto; }
 }

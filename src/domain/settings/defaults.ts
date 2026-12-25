@@ -35,7 +35,7 @@ export const defaultSettings: AppSettings = {
   backgroundImage: '',
   terminalBackgroundImageOpacity: 0.18,
   terminalBackgroundImageFit: 'cover',
-  // 终端右键默认打开菜单，直接粘贴仍可在设置中选择。
+  // 默认开启终端右键菜单。
   terminalRightClickBehavior: 'menu',
   terminalLineWrapMode: 'wrap',
   terminalMatchSelection: true,

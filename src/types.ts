@@ -7,7 +7,7 @@ export type SshProxyType = 'http' | 'socks5';
 export type WorkspacePanel = 'files' | 'editor' | 'tunnels' | 'sync' | 'settings' | 'history';
 export type SessionStatus = 'idle' | 'connecting' | 'connected' | 'stub' | 'error' | 'closed';
 export type TerminalSessionKind = 'ssh' | 'local';
-export type TerminalRightClickBehavior = 'paste' | 'menu';
+export type TerminalRightClickBehavior = 'disabled' | 'menu';
 /** SSH 终端长行展示模式；本地终端与 TUI 始终自动换行。 */
 export type TerminalLineWrapMode = 'wrap' | 'horizontal';
 /** 运行状态资源明细来源；Docker 同时覆盖 Docker Compose，Podman 使用独立命令采集。 */
@@ -281,7 +281,7 @@ export interface AppSettings {
   terminalBackgroundImageOpacity?: number;
   /** 终端背景图填充方式，仅作用于终端区域。 */
   terminalBackgroundImageFit?: 'cover' | 'contain' | 'stretch' | 'tile' | 'center';
-  /** 终端区域右键行为：直接粘贴，或弹出复制/粘贴菜单。 */
+  /** 关闭终端右键菜单后，右键不触发任何操作。 */
   terminalRightClickBehavior: TerminalRightClickBehavior;
   /** SSH 终端长行展示方式；本地终端与 TUI 不读取该设置，始终按窗口自动换行。 */
   terminalLineWrapMode: TerminalLineWrapMode;

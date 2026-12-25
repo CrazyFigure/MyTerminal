@@ -746,24 +746,6 @@ export function AppearanceSettingsSection({
 
         <div className="form-grid settings-single-column-grid settings-compact-form-grid">
           <div className="form-field">
-            <span>{t("fieldTerminalRightClickBehavior")}</span>
-            <CustomSelect
-              aria-label={t("fieldTerminalRightClickBehavior")}
-              value={draftSettings.terminalRightClickBehavior}
-              onChange={(val) =>
-                onUpdate((current) => ({
-                  ...current,
-                  terminalRightClickBehavior:
-                    val as AppSettings["terminalRightClickBehavior"],
-                }))
-              }
-              options={[
-                { value: "paste", label: t("rightClickPaste") },
-                { value: "menu", label: t("rightClickMenu") },
-              ]}
-            />
-          </div>
-          <div className="form-field">
             <span>{t("fieldTerminalLineWrapMode")}</span>
             <CustomSelect
               aria-label={t("fieldTerminalLineWrapMode")}
@@ -783,6 +765,26 @@ export function AppearanceSettingsSection({
                 },
               ]}
             />
+          </div>
+          <div className="agent-toggle-field settings-toggle-row settings-inline-toggle settings-centered-toggle">
+            <span>{t("fieldTerminalRightClickBehavior")}</span>
+            <div className="settings-inline-toggle-control">
+              <input
+                aria-label={t("fieldTerminalRightClickBehavior")}
+                checked={draftSettings.terminalRightClickBehavior === "menu"}
+                type="checkbox"
+                onChange={(event) => {
+                  const enabled = event.target.checked;
+                  onUpdate((current) => ({
+                    ...current,
+                    terminalRightClickBehavior: enabled ? "menu" : "disabled",
+                  }));
+                }}
+              />
+              <strong>
+                {draftSettings.terminalRightClickBehavior === "menu" ? t("enabled") : t("disabled")}
+              </strong>
+            </div>
           </div>
           <div className="agent-toggle-field settings-toggle-row settings-inline-toggle settings-centered-toggle">
             <span id="terminal-match-selection-label">
@@ -807,6 +809,14 @@ export function AppearanceSettingsSection({
               </strong>
             </div>
           </div>
+        </div>
+      </section>
+
+      <section className="settings-section-block">
+        <div>
+          <h3>{t("appearanceCommandInputTitle")}</h3>
+        </div>
+        <div className="form-grid settings-single-column-grid settings-compact-form-grid">
           {/* 命令输入区分：命令文字着色 + 行号栏/左侧侧标，默认开启。 */}
           <div className="agent-toggle-field settings-toggle-row settings-inline-toggle settings-centered-toggle">
             <Tooltip content={t("terminalCommandInputHighlightHint")} side="top">
@@ -934,6 +944,14 @@ export function AppearanceSettingsSection({
               </strong>
             </div>
           </div>
+        </div>
+      </section>
+
+      <section className="settings-section-block">
+        <div>
+          <h3>{t("appearanceNotificationTitle")}</h3>
+        </div>
+        <div className="form-grid settings-single-column-grid settings-compact-form-grid">
           <div className="agent-toggle-field settings-toggle-row settings-inline-toggle settings-centered-toggle">
             <Tooltip content={t("localTerminalNotificationHint")} side="top">
               <span id="local-terminal-notification-enabled-label">

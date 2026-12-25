@@ -246,9 +246,10 @@ export const normalizeSettings = (settings: AppSettings): AppSettings => ({
   )
     ? settings.terminalBackgroundImageFit
     : "cover",
+  // 旧版选择直接粘贴的用户原先不显示菜单，升级后保持关闭，右键不再读取剪贴板。
   terminalRightClickBehavior:
-    settings.terminalRightClickBehavior === 'paste'
-      ? 'paste'
+    ['disabled', 'paste'].includes(settings.terminalRightClickBehavior)
+      ? 'disabled'
       : defaultSettings.terminalRightClickBehavior,
   // 旧配置没有长行展示字段时保持原来的自动换行，避免升级后突然改变终端布局。
   terminalLineWrapMode: terminalLineWrapModes.has(settings.terminalLineWrapMode)

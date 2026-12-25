@@ -1507,11 +1507,6 @@ export function TerminalWorkspace({
       return;
     }
 
-    if (settings.terminalRightClickBehavior !== 'menu') {
-      void pasteClipboardToTerminal(true);
-      return;
-    }
-
     const selectedText = terminal.getSelection() || resolveTerminalSelectionSnapshot()?.text || '';
     setTerminalContextMenu({
       x: event.clientX,
@@ -2034,7 +2029,7 @@ export function TerminalWorkspace({
     };
     containerRef.current.addEventListener('paste', handleTerminalNativePasteCapture, true);
     // 程序开启鼠标上报（如 Claude Code）时，xterm 会把右键转发给程序；Claude 在 Windows 收到右键会自行读剪贴板再粘贴一次，
-    // 与本应用的右键粘贴/菜单叠加成“粘贴两遍”。右键统一由本应用处理，捕获阶段拦截右键按下/抬起，不再转发。
+    // 无论菜单开关状态如何，都在捕获阶段拦截右键按下/抬起，避免程序自行粘贴。
     const handleTerminalRightButtonCapture = (event: MouseEvent) => {
       if (event.button !== 2 || terminal.modes.mouseTrackingMode === 'none') {
         return;
@@ -2619,6 +2614,15 @@ export function TerminalWorkspace({
     <section
       aria-hidden={!isVisible}
       className={`terminal-workspace card ${isVisible ? '' : 'is-session-hidden'}`}
+      onContextMenuCapture={event => {
+        // 在 xterm 和行号栏处理事件前统一拦截，保留搜索输入框的编辑菜单。
+        if (settings.terminalRightClickBehavior !== 'menu' &&
+            event.target instanceof Node &&
+            (containerRef.current?.contains(event.target) || terminalGutterRef.current?.contains(event.target))) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
       style={{ background: hasBackgroundImage ? 'transparent' : terminalBackgroundColor }}
     >
       <div

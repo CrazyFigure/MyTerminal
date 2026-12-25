@@ -23,6 +23,8 @@ export function TerminalSearch({ terminal, surface, language, resultsRef, refres
   const panel = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
   const [counter, setCounter] = useState({ current: 0, count: 0 });
+  // 编辑中的序号独立于实时计数，后台输出刷新时保留尚未提交的输入。
+  const [draft, setDraft] = useState<string | null>(null);
   const [avoidTop, setAvoidTop] = useState(false);
   const t = (key: TranslationKey) => translate(language, key);
 
@@ -55,7 +57,10 @@ export function TerminalSearch({ terminal, surface, language, resultsRef, refres
         setAvoidTop(Boolean(bar && visibleRight > bar.left && top < bar.height + 8 && top < screen.height / 2));
       }
     }
-    if (!hit) setAvoidTop(false);
+    if (!hit) {
+      setDraft(null);
+      setAvoidTop(false);
+    }
     refresh();
   }
 
@@ -67,10 +72,12 @@ export function TerminalSearch({ terminal, surface, language, resultsRef, refres
     }
     let timer: number | undefined;
     let resized = false;
-    // 输入时定位首条，持续输出只更新结果，避免抢走用户的滚动位置。
+    // 新关键词从最新命中开始，输出刷新和分屏缩放保留已选序号。
     function rebuild(jump: boolean) {
       const index = indexTerminalSearch(terminal, query);
-      const active = Math.min(resultsRef.current?.active ?? 0, Math.max(0, index.count - 1));
+      const last = Math.max(0, index.count - 1);
+      const previous = resultsRef.current;
+      const active = previous?.count ? Math.min(previous.active, last) : last;
       show({ ...index, active }, jump);
     }
     function schedule() {
@@ -78,7 +85,7 @@ export function TerminalSearch({ terminal, surface, language, resultsRef, refres
       timer = window.setTimeout(() => {
         timer = undefined;
         // 分屏缩放或 SSH 自动扩列会改变命中坐标，仅在仍操作搜索框时重新定位。
-        rebuild(resized && document.activeElement === input.current);
+        rebuild(resized && !!panel.current?.contains(document.activeElement));
         resized = false;
       }, 150);
     }
@@ -101,7 +108,17 @@ export function TerminalSearch({ terminal, surface, language, resultsRef, refres
     const results = resultsRef.current;
     if (!results?.count) return;
     const active = (results.active + direction + results.count) % results.count;
+    setDraft(null);
     show({ ...results, active }, true);
+  }
+
+  // 界面从 1 开始计数。空值、越界或过期序号回退到当前项，不改变终端位置。
+  function jumpToNumber(value: string) {
+    const results = resultsRef.current;
+    const number = Number(value);
+    setDraft(null);
+    if (!results || !/^\d+$/.test(value) || number < 1 || number > results.count) return;
+    show({ ...results, active: number - 1 }, true);
   }
 
   return (
@@ -117,9 +134,32 @@ export function TerminalSearch({ terminal, surface, language, resultsRef, refres
       }}>
       <div className="terminal-search-bar">
         <Search size={15} aria-hidden />
-        <input ref={input} aria-label={t('terminalMenuSearch')} placeholder={t('terminalMenuSearch')}
+        <input ref={input} aria-label={t('terminalSearchPlaceholder')} placeholder={t('terminalSearchPlaceholder')}
           spellCheck={false} value={query} onChange={event => setQuery(event.target.value)} />
-        <output aria-live="polite">{query && `${counter.current}/${counter.count}`}</output>
+        {query && (
+          <div className="terminal-search-counter">
+            {counter.count ? (
+              <Tooltip content={t('terminalSearchJump')} shortcut="Enter">
+                <input
+                  aria-label={t('terminalSearchJump')}
+                  inputMode="numeric"
+                  value={draft ?? counter.current}
+                  style={{ width: `calc(${Math.max(2, String(counter.count).length)}ch + 10px)` }}
+                  onFocus={event => event.currentTarget.select()}
+                  onChange={event => setDraft(event.target.value)}
+                  onBlur={() => setDraft(null)}
+                  onKeyDown={event => {
+                    if (event.nativeEvent.isComposing || event.key !== 'Enter') return;
+                    event.preventDefault();
+                    jumpToNumber(event.currentTarget.value);
+                    event.currentTarget.select();
+                  }}
+                />
+              </Tooltip>
+            ) : '0'}
+            <span aria-live="polite">/{counter.count}</span>
+          </div>
+        )}
         <Tooltip content={t('terminalSearchPrevious')} shortcut="Shift+Enter">
           <button type="button" aria-label={t('terminalSearchPrevious')} disabled={!counter.count}
             onMouseDown={event => event.preventDefault()} onClick={() => move(-1)}><ChevronUp size={16} /></button>
