@@ -1910,12 +1910,6 @@
   width: min(240px, 55%);
 }
 
-/* 为连接分组、用户名和主机地址留出足够宽度，避免同名主机难以辨认。 */
-.cli-settings .custom-select-trigger.cli-connection-select {
-  width: min(460px, 70%);
-  min-width: 0;
-}
-
 .cli-settings button:enabled:hover {
   border-color: var(--app-active-border);
 }

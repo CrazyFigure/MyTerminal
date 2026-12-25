@@ -1056,7 +1056,7 @@ export function SettingsModal({
                 switchLabel={agentBridgeSwitchLabel}
                 t={t}
               >
-                <CliSettingsSection key={activeTab} mcp={!cliPage} connections={agentSshConnections}
+                <CliSettingsSection key={activeTab} mcp={!cliPage}
                   t={t} feedback={showSettingsFeedback} />
               </AgentBridgeSettingsSection>
             ) : null}

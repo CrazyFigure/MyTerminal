@@ -1,7 +1,5 @@
 import { Copy, Download, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
-import type { ConnectionProfile } from '../../types';
 import { CustomSelect } from '../../CustomSelect';
 import { backend } from '../../backend';
 import { writeClipboardText } from '../../clipboard';
@@ -10,7 +8,6 @@ import type { TranslationKey } from '../../i18n';
 type Setup = Awaited<ReturnType<typeof backend.cliSetup>>;
 type Target = Parameters<typeof backend.cliSetup>[0];
 type Props = {
-  connections: ConnectionProfile[];
   mcp: boolean;
   t: (key: TranslationKey) => string;
   feedback: (tone: 'success' | 'error', message: string) => void;
@@ -24,9 +21,7 @@ function quotePath(path: string, powershell: boolean) {
 }
 
 // Skill 和 MCP 安装是即时文件操作，切换目标时丢弃上一个目录的迟到响应。
-export function CliSettingsSection({ t, feedback, mcp, connections }: Props) {
-  const [connectionId, setConnectionId] = useState('');
-  const [script, setScript] = useState('');
+export function CliSettingsSection({ t, feedback, mcp }: Props) {
   const [target, setTarget] = useState<Target>('codex');
   const [setup, setSetup] = useState<Setup>();
   const [error, setError] = useState('');
@@ -80,21 +75,8 @@ export function CliSettingsSection({ t, feedback, mcp, connections }: Props) {
   const quoted = quotePath(path ?? '', powershell);
   const prefix = `${powershell ? '& ' : ''}${quoted}`;
   const shell = powershell ? 'PowerShell' : 'Bash';
-  // 未选择时只生成列出连接的命令，切换后使用精确 ID，避免重名误选。
-  const selected = connections.find((item) => item.id === connectionId);
-  const input = script ? `--file ${quotePath(script, powershell)}` : "-- 'uname -a'";
-  const command = selected
-    ? `${prefix} exec --session ${quotePath(selected.id, powershell)} ${input}`
-    : `${prefix} connections list`;
+  const command = `${prefix} connections list`;
   const available = mcp ? setup?.available : Boolean(path);
-  const chooseScript = async () => {
-    try {
-      const result = await openFileDialog({ multiple: false, directory: false });
-      if (typeof result === 'string') setScript(result);
-    } catch (reason) {
-      feedback('error', String(reason));
-    }
-  };
   return (
     <>
       <section className="settings-section-block cli-settings">
@@ -156,40 +138,15 @@ export function CliSettingsSection({ t, feedback, mcp, connections }: Props) {
         <p className="settings-helper-text">{t(mcp ? 'mcpUsage' : 'cliUsage')}</p>
       </section>
       {!mcp && path && (
-        <section className="settings-section-block cli-settings">
-          <div className="section-row">
-            <h3>{t('cliTitle')} · {shell}</h3>
-            <button className="secondary-button slim" type="button" onClick={() => void copy(command)}>
-              <Copy size={14} /> {t('cliCopyCommand')}
-            </button>
-          </div>
-          <div className="section-row">
-            <CustomSelect
-              aria-label={t('cliSelectConnection')}
-              className="cli-connection-select"
-              searchable
-              value={selected?.id ?? ''}
-              onChange={(value) => { setConnectionId(value); setScript(''); }}
-              options={[
-                { value: '', label: t('cliList') },
-                ...connections.map((item) => ({
-                  value: item.id,
-                  label: `${item.groupPath ? item.groupPath + ' / ' : ''}${item.name} · ${item.username}@${item.host}:${item.port}`,
-                })),
-              ]}
-            />
-            {selected && (
-              <button className="secondary-button slim" type="button"
-                onClick={() => script ? setScript('') : void chooseScript()}>
-                {t(script ? 'cliResetScript' : 'cliChooseScript')}
-              </button>
-            )}
-          </div>
+        <details className="settings-section-block cli-settings">
+          <summary>{t('cliTitle')} · {shell}</summary>
           <div className="agent-bridge-code-grid">
             <textarea readOnly rows={3} spellCheck={false} aria-label={t('cliTitle')} value={command} />
           </div>
-          <p className="settings-helper-text">{t(selected ? 'cliCommandHint' : 'cliSelectConnection')}</p>
-        </section>
+          <button className="secondary-button slim" type="button" onClick={() => void copy(command)}>
+            <Copy size={14} /> {t('cliCopyCommand')}
+          </button>
+        </details>
       )}
     </>
   );
