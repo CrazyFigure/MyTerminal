@@ -108,7 +108,7 @@ fn digest(path: &Path, file: &File, content: &str) -> Result<String, AppError> {
     hash.update(identity(file)?);
     hash.update([0]);
     hash.update(content.as_bytes());
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(super::scoped_digest(format!("{:x}", hash.finalize())))
 }
 
 /// 安装时只创建不存在的目录与文件，绝不接管既有文件。
@@ -200,7 +200,18 @@ pub(super) fn verify(
     else {
         return Ok(None);
     };
-    if receipt.directories.len() != depth || digest(path, &file, body)? != receipt.digest {
+    // 兼容旧版 tauri dev 默认输出目录，不把正式版的 Skill 识别成开发版安装。
+    let legacy_dev = body.split('`').skip(1).step_by(2).any(|value| {
+        let path = Path::new(value);
+        path.file_name()
+            .is_some_and(|name| name == "myterminal-cli" || name == "myterminal-cli.exe")
+            && path
+                .parent()
+                .is_some_and(|dir| dir.ends_with("target/debug"))
+    });
+    if receipt.directories.len() != depth
+        || !super::matches_digest(&receipt.digest, &digest(path, &file, body)?, legacy_dev)
+    {
         return Ok(None);
     }
     // 在已校验的同一文件句柄上更新，保留目录归属记录。失败时尝试恢复原文。

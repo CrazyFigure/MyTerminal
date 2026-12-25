@@ -3,13 +3,20 @@ pub mod mcp;
 mod ownership;
 
 use crate::{
-    agent_bridge::resolve_cli_executable, crypto::CryptoService, error::AppError, state::AppState,
+    agent_bridge::{resolve_cli_executable, resolve_durable_mcp_cli_executable},
+    crypto::CryptoService,
+    error::AppError,
+    state::AppState,
 };
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 use tauri::Manager;
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SkillTarget {
     Codex,
@@ -18,13 +25,98 @@ pub enum SkillTarget {
     Agents,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SkillAction {
     Inspect,
     Install,
     Update,
     Uninstall,
+    /// 仅限启动任务，禁止由 WebView 发起。永不安装、删除或接管旧配置。
+    #[serde(skip)]
+    Refresh,
+}
+
+// 同一进程内串行处理启动检查和设置页操作，避免读取到更新中的文件。
+static SETUP_LOCK: Mutex<()> = Mutex::new(());
+
+/// tauri dev --release 也可能关闭调试断言，必须同时核对打包模式和应用标识。
+fn can_refresh(debug: bool, dev: bool, identifier: &str) -> bool {
+    !debug && !dev && identifier == "com.myterminal.app"
+}
+
+/// 正式版沿用既有凭据格式。即使开发版显式共用正式版的本机密钥，也不能互相接管。
+fn scoped_digest(digest: String) -> String {
+    if cfg!(debug_assertions) || tauri::is_dev() {
+        format!("dev:{digest}")
+    } else {
+        digest
+    }
+}
+
+/// 旧开发版没有独立标记，只在原配置明确指向开发环境时兼容旧凭据。
+fn matches_digest(saved: &str, expected: &str, legacy_dev: bool) -> bool {
+    saved == expected || (legacy_dev && expected.strip_prefix("dev:") == Some(saved))
+}
+
+/// 单实例初始化完成后仅正式版扫描一次。后台执行，不依赖打开设置页或启用 Bridge。
+pub fn refresh_on_startup(app: &tauri::AppHandle) {
+    if !can_refresh(
+        cfg!(debug_assertions),
+        tauri::is_dev(),
+        &app.config().identifier,
+    ) {
+        return;
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (Ok(home), Some(cli)) = (handle.path().home_dir(), resolve_cli_executable()) else {
+            return;
+        };
+        if !cli.is_file() || !cli.is_absolute() {
+            return;
+        }
+        let state = handle.state::<AppState>();
+        // MCP 长驻进程只能自动切到稳定副本，复制失败时保留原配置。
+        let runtime = resolve_durable_mcp_cli_executable().filter(|path| path != &cli);
+        refresh_clients(
+            &home,
+            &cli,
+            runtime.as_deref(),
+            state.storage.data_dir_path(),
+            &state.crypto,
+        );
+    });
+}
+
+/// 单个客户端配置损坏或被占用时跳过，不影响其余客户端。设置页仍可手动重试。
+fn refresh_clients(
+    home: &Path,
+    cli: &Path,
+    runtime: Option<&Path>,
+    data: &Path,
+    crypto: &CryptoService,
+) {
+    use SkillTarget::*;
+    for target in [Codex, Claude, Antigravity, Agents] {
+        let _guard = SETUP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if setup(
+            home.to_owned(),
+            target,
+            Some(cli.to_string_lossy().into_owned()),
+            SkillAction::Refresh,
+            crypto,
+        )
+        .is_err()
+        {
+            eprintln!("Skipping Skill refresh for {target:?}");
+        }
+        if let Some(runtime) = runtime.filter(|_| !matches!(target, Agents)) {
+            if mcp::refresh(home, target, runtime, data, crypto).is_err() {
+                eprintln!("Skipping MCP refresh for {target:?}");
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -68,7 +160,7 @@ fn setup(
         &format!("`{}`", executable.as_deref().unwrap_or("myterminal-cli")),
     );
     match action {
-        SkillAction::Inspect => {}
+        SkillAction::Refresh | SkillAction::Inspect => {}
         SkillAction::Install => {
             if executable.is_none() {
                 return Err(AppError::NotFound("myterminal-cli".into()));
@@ -93,13 +185,17 @@ fn setup(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(e) => return Err(e.into()),
     };
-    let verified = if exists {
+    let mut verified = if exists {
         ownership::verify(&path, depth, crypto, &content, SkillAction::Inspect)
             .ok()
             .flatten()
     } else {
         None
     };
+    // 未安装、未变更或归属不明时不申请写权限。真正写入时再通过同一文件句柄复核。
+    if matches!(action, SkillAction::Refresh) && executable.is_some() && verified == Some(false) {
+        verified = ownership::verify(&path, depth, crypto, &content, SkillAction::Update)?;
+    }
     let installed = verified.is_some();
     Ok(CliSetup {
         executable,
@@ -119,6 +215,7 @@ pub fn cli_setup(
     action: SkillAction,
     state: tauri::State<'_, AppState>,
 ) -> Result<CliSetup, String> {
+    let _guard = SETUP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
     setup(
         home,
@@ -134,6 +231,55 @@ pub fn cli_setup(
 mod tests {
     use super::*;
     use SkillAction::*;
+
+    #[test]
+    fn development_and_release_receipts_are_separate_even_with_a_shared_key() {
+        assert!(!matches_digest("digest", "dev:digest", false));
+        assert!(!matches_digest("dev:digest", "digest", true));
+        assert!(matches_digest("digest", "dev:digest", true));
+        assert!(!matches_digest("other", "dev:digest", true));
+        assert!(matches_digest("digest", "digest", false));
+    }
+
+    #[test]
+    fn only_packaged_production_can_start_the_refresh_task() {
+        assert!(can_refresh(false, false, "com.myterminal.app"));
+        assert!(!can_refresh(true, false, "com.myterminal.app"));
+        assert!(!can_refresh(false, true, "com.myterminal.app"));
+        assert!(!can_refresh(false, false, "com.myterminal.app.dev"));
+        assert!(serde_json::from_str::<SkillAction>(r#""refresh""#).is_err());
+    }
+
+    #[test]
+    fn refresh_skips_missing_modified_and_unowned_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let key = CryptoService::new(home.join("key")).unwrap();
+        let other = CryptoService::new(home.join("other")).unwrap();
+        for target in [
+            SkillTarget::Claude,
+            SkillTarget::Antigravity,
+            SkillTarget::Agents,
+        ] {
+            let run = |action, bin: &str, crypto: &CryptoService| {
+                setup(home.to_owned(), target, Some(bin.into()), action, crypto).unwrap()
+            };
+            let path = PathBuf::from(run(Refresh, "new", &key).path);
+            assert!(!path.exists());
+            run(Install, "old", &key);
+            let old = fs::read(&path).unwrap();
+            assert!(run(Refresh, "new", &other).conflict);
+            assert_eq!(fs::read(&path).unwrap(), old);
+            assert!(run(Refresh, "new", &key).installed);
+            let current = fs::read_to_string(&path).unwrap();
+            assert!(current.contains("`new`"));
+            run(Refresh, "new", &key);
+            assert_eq!(fs::read_to_string(&path).unwrap(), current);
+            fs::write(&path, "edited").unwrap();
+            assert!(run(Refresh, "next", &key).conflict);
+            assert_eq!(fs::read_to_string(path).unwrap(), "edited");
+        }
+    }
 
     #[test]
     fn antigravity_uses_global_config_and_preserves_existing_directories() {

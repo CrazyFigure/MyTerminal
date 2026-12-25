@@ -206,6 +206,7 @@ fn main() {
                     &settings.agent_bridge,
                 )?;
             }
+            commands::cli::refresh_on_startup(app.handle());
             // 开发态在终端按 Ctrl+C 时，Windows 只终止 npm/cargo 进程链而不通知 GUI 进程，
             // 导致 WebView 检测到 dev server 断连而弹出崩溃框。这里捕获信号并触发正常窗口关闭，
             // 复用 CloseRequested 的后端清理路径，让开发态退出与点击关闭按钮表现一致。

@@ -129,6 +129,8 @@ src-tauri/src/
 
 ## CLI 接入
 
+正式版启动后在后台检查一次各预设客户端的 Skill 和 MCP，使用随应用分发的内容更新已验证、未被修改且确实过期的项目。未安装的目标不会被创建，无凭据的旧版配置仍需手动确认。开发模式、调试构建和非正式应用标识均跳过自动检查。新安装的开发版凭据与正式版隔离，即使共享本机密钥也不能互相更新或卸载。此流程不切换 CLI、MCP 开关，也不更改执行审批策略。
+
 在 **设置 > CLI** 管理命令行和 Skill。新安装与升级时缺少 CLI 配置均默认开启，已保存的 MCP 状态保持不变。两个开关独立生效，共用审批策略。任一入口开启时监听本机端口，两个入口都关闭时停止服务。远程操作需要保持 MyTerminal 运行。CLI 默认连接最后启动的健康实例。指定 `MYTERMINAL_DATA_DIR` 可固定实例，显式设置 `MYTERMINAL_BRIDGE_SELECTION=latest` 时仍优先按启动顺序选择。
 
 - 设置页可复制命令或安装 [MyTerminal Skill](./skills/myterminal/SKILL.md) 到 Codex、Claude Code、Antigravity（`~/.gemini/config/skills`）或通用的 `~/.agents/skills`。安装只创建新文件，将路径替换为随应用分发的 CLI 绝对路径，不修改 PATH。检测到模板或 CLI 路径变更时，可更新已验证且未修改的 Skill。已有同名文件无法确认归属时可复制内容自行合并。卸载只移除由当前 MyTerminal 安装且文件身份、路径和正文均通过校验的 Skill，以及安装时创建且仍为空的目录。手动复制、旧版无安装记录或已修改的文件均保留。
@@ -138,7 +140,7 @@ src-tauri/src/
 
 ## MCP Bridge 接入
 
-设置页可为 Codex（`~/.codex/config.toml`）、Claude Code（`~/.claude.json`）和 Antigravity（`~/.gemini/config/mcp_config.json`）安装、更新或移除用户级 MCP 配置。直接安装时在 `myterminal` 服务的环境变量中写入本机生成的归属凭据。更新和移除前校验配置路径与服务内容，手动配置或修改过的同名服务不会被接管。其他客户端仍可复制 JSON 手动配置。
+设置页可为 Codex（`~/.codex/config.toml`）、Claude Code（`~/.claude.json`）和 Antigravity（`~/.gemini/config/mcp_config.json`）安装、更新或移除用户级 MCP 配置。直接安装时在 `myterminal` 服务的环境变量中写入本机生成的归属凭据。更新和移除前校验配置路径与服务内容，无凭据的旧配置仅在完整匹配模板且通过运行时目录和文件指纹校验后允许手动更新，更新前禁止删除。自定义配置或凭据失效时保留原项。其他客户端仍可复制 JSON 手动配置。
 
 MCP Bridge 的面向用户介绍只在两份 `README` 中保留功能点，工作方式、客户端配置与工具清单属于接入参考，集中记录在本节。
 

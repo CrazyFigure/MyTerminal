@@ -98,7 +98,7 @@ fn fingerprint(path: &Path, server: &Value) -> Result<String, AppError> {
     let mut sorted = server.clone();
     sorted.sort_all_objects();
     hash.update(serde_json::to_vec(&sorted)?);
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(super::scoped_digest(format!("{:x}", hash.finalize())))
 }
 
 fn toml_config(value: &Value) -> Result<String, AppError> {
@@ -239,6 +239,56 @@ fn save(path: &Path, original: Option<&str>, next: &str) -> Result<(), AppError>
     Ok(())
 }
 
+/// 旧版复制的配置没有归属凭据。仅接受模板完全一致且位于当前运行时目录的指纹文件。
+/// 匹配后也只能由用户点击更新，不能直接删除或覆盖自定义参数。
+fn legacy_matches(current: &Value, desired: &Value, cli: &Path) -> bool {
+    let Some(dir) = cli.parent() else {
+        return false;
+    };
+    let Some(command) = current["command"].as_str() else {
+        return false;
+    };
+    let path = Path::new(command);
+    if !dir.ends_with("mcp-runtime") || path.parent() != Some(dir) {
+        return false;
+    }
+    let Some(hash) = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_prefix("myterminal-cli-"))
+        .and_then(|s| s.strip_suffix(std::env::consts::EXE_SUFFIX))
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    else {
+        return false;
+    };
+    let mut expected = desired.clone();
+    expected["command"] = json!(dir.join(format!(
+        "myterminal-cli-{hash}{}",
+        std::env::consts::EXE_SUFFIX
+    )));
+    if *current != expected || ownership::directory_id(dir).is_err() {
+        return false;
+    }
+    // 不执行配置里的程序。排除链接、空文件及异常大小后，按文件内容复核版本指纹。
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_file()
+        || ownership::linked(&meta)
+        || meta.len() == 0
+        || meta.len() > 512 * 1024 * 1024
+    {
+        return false;
+    }
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut digest = Sha256::new();
+    ownership::identity(&file).is_ok()
+        && io::copy(&mut file.take(meta.len() + 1), &mut digest).ok() == Some(meta.len())
+        && format!("{:x}", digest.finalize()) == hash
+}
+
 fn setup(
     path: &Path,
     cli: Option<&Path>,
@@ -263,6 +313,7 @@ fn setup(
     let (config, existing) = Config::parse(text.trim_start_matches('\u{feff}'), codex)?;
     let mut installed = false;
     let mut outdated = false;
+    let mut legacy = false;
     if let Some(mut current) = existing.clone() {
         let tag = current
             .get_mut("env")
@@ -272,17 +323,45 @@ fn setup(
             .as_ref()
             .and_then(Value::as_str)
             .and_then(|v| crypto.decrypt_local(v).ok());
-        installed = proof.as_deref() == Some(&fingerprint(path, &current)?);
-        outdated = installed && cli.is_some() && current != desired;
+        // 旧开发版凭据仅对原开发数据目录有效。显式共用正式版目录时不能手动接管。
+        let expected = fingerprint(path, &current)?;
+        let legacy_dev = data.ends_with(".myterminal-data")
+            && current.pointer("/env/MYTERMINAL_DATA_DIR")
+                == desired.pointer("/env/MYTERMINAL_DATA_DIR");
+        installed = proof
+            .as_deref()
+            .is_some_and(|saved| super::matches_digest(saved, &expected, legacy_dev));
+        // 无效凭据不允许回退到旧版识别，防止已修改的托管项被接管。
+        legacy = !matches!(action, SkillAction::Refresh)
+            && (!expected.starts_with("dev:") || legacy_dev)
+            && tag.is_none()
+            && cli.is_some_and(|cli| legacy_matches(&current, &desired, cli));
+        outdated = legacy || (installed && cli.is_some() && current != desired);
     }
-    let conflict = existing.is_some() && !installed;
+    let conflict = existing.is_some() && !installed && !legacy;
+    // 自动更新须在同一次读取中验证已托管、确实过期、数据目录未切换。
+    // 旧配置的手动迁移权限不能被后台任务复用。
+    let action = match action {
+        SkillAction::Refresh
+            if installed
+                && outdated
+                && existing
+                    .as_ref()
+                    .and_then(|v| v.pointer("/env/MYTERMINAL_DATA_DIR"))
+                    == desired.pointer("/env/MYTERMINAL_DATA_DIR") =>
+        {
+            SkillAction::Update
+        }
+        SkillAction::Refresh => SkillAction::Inspect,
+        other => other,
+    };
     if !matches!(action, SkillAction::Inspect) {
         let entry = match action {
             SkillAction::Uninstall if installed => None,
             SkillAction::Install | SkillAction::Update
                 if cli.is_some()
                     && (matches!(action, SkillAction::Install) && existing.is_none()
-                        || matches!(action, SkillAction::Update) && installed) =>
+                        || matches!(action, SkillAction::Update) && (installed || legacy)) =>
             {
                 desired["env"][OWNER] = json!(crypto.encrypt_local(&fingerprint(path, &desired)?)?);
                 Some(desired)
@@ -310,6 +389,19 @@ fn setup(
     })
 }
 
+/// 后台检查和手动安装共用预设路径与原子写入逻辑。
+pub(super) fn refresh(
+    home: &Path,
+    target: SkillTarget,
+    cli: &Path,
+    data: &Path,
+    crypto: &CryptoService,
+) -> Result<(), AppError> {
+    let path = config_path(home, target)?;
+    setup(&path, Some(cli), data, SkillAction::Refresh, crypto)?;
+    Ok(())
+}
+
 /// 只返回 MyTerminal 的示例和状态，不将其他 MCP 服务或客户端密钥传给前端。
 #[tauri::command]
 pub fn mcp_setup(
@@ -318,6 +410,7 @@ pub fn mcp_setup(
     target: SkillTarget,
     action: SkillAction,
 ) -> Result<McpSetup, String> {
+    let _guard = super::SETUP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
     let path = config_path(&home, target)?;
     setup(
@@ -393,6 +486,170 @@ mod tests {
             assert!(run(Inspect).unwrap().installed);
             assert!(!run(Uninstall).unwrap().installed);
             assert!(!run(Inspect).unwrap().conflict);
+        }
+    }
+
+    #[test]
+    fn startup_scan_isolates_clients_and_honors_custom_roots() {
+        // 仅在子进程设置客户端目录，避免污染并行测试或触及真实用户目录。
+        const FIXTURE: &str = "MYTERMINAL_TEST_REFRESH_HOME";
+        let Some(root) = std::env::var_os(FIXTURE) else {
+            let tmp = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("commands::cli::mcp::tests::startup_scan_isolates_clients_and_honors_custom_roots")
+                .arg("--exact")
+                .env(FIXTURE, tmp.path())
+                .env("CODEX_HOME", tmp.path().join("codex"))
+                .env("CLAUDE_CONFIG_DIR", tmp.path().join("claude"))
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        };
+        use super::super::{refresh_clients, setup as skill};
+        use SkillTarget::*;
+        let temp = tempfile::tempdir_in(root).unwrap();
+        let home = temp.path();
+        let crypto = CryptoService::new(home.join("key")).unwrap();
+        let new = Path::new("updated");
+        let scan = || refresh_clients(home, new, Some(new), home, &crypto);
+        let codex = config_path(home, Codex).unwrap();
+        let claude = config_path(home, Claude).unwrap();
+        assert_eq!(codex, home.parent().unwrap().join("codex/config.toml"));
+        assert_eq!(claude, home.parent().unwrap().join("claude/.claude.json"));
+        scan();
+        assert!(!codex.exists() && !claude.exists() && !home.join(".agents").exists());
+        for target in [Codex, Claude, Antigravity, Agents] {
+            skill(
+                home.to_owned(),
+                target,
+                Some("old".into()),
+                Install,
+                &crypto,
+            )
+            .unwrap();
+        }
+        for target in [Codex, Claude, Antigravity] {
+            setup(
+                &config_path(home, target).unwrap(),
+                Some(Path::new("old")),
+                home,
+                Install,
+                &crypto,
+            )
+            .unwrap();
+        }
+        let original = fs::read(&codex).unwrap();
+        fs::write(&codex, "broken = [").unwrap();
+        scan();
+        assert_eq!(fs::read_to_string(&codex).unwrap(), "broken = [");
+        for target in [Codex, Claude, Antigravity, Agents] {
+            let state = skill(
+                home.to_owned(),
+                target,
+                Some("updated".into()),
+                Inspect,
+                &crypto,
+            )
+            .unwrap();
+            assert!(state.installed && !state.outdated);
+        }
+        for target in [Claude, Antigravity] {
+            let state = setup(
+                &config_path(home, target).unwrap(),
+                Some(new),
+                home,
+                Inspect,
+                &crypto,
+            )
+            .unwrap();
+            assert!(state.installed && !state.outdated);
+        }
+        fs::write(&codex, original).unwrap();
+        scan();
+        let state = setup(&codex, Some(new), home, Inspect, &crypto).unwrap();
+        assert!(state.installed && !state.outdated);
+    }
+
+    #[test]
+    fn refresh_only_rewrites_verified_outdated_entries_for_this_data_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let crypto = CryptoService::new(home.join("key")).unwrap();
+        for name in ["config.toml", ".claude.json", "mcp_config.json"] {
+            let path = home.join(name);
+            let run = |bin: &str, action| setup(&path, Some(Path::new(bin)), home, action, &crypto);
+            run("current", Refresh).unwrap();
+            assert!(!path.exists());
+            run("old", Install).unwrap();
+            let old = fs::read(&path).unwrap();
+            setup(
+                &path,
+                Some(Path::new("current")),
+                &home.join("dev"),
+                Refresh,
+                &crypto,
+            )
+            .unwrap();
+            assert_eq!(fs::read(&path).unwrap(), old);
+            run("current", Refresh).unwrap();
+            let updated = fs::read_to_string(&path).unwrap();
+            assert!(updated.contains("current"));
+            assert!(!run("current", Inspect).unwrap().outdated);
+            run("current", Refresh).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), updated);
+            let custom = updated.replace("current", "edited");
+            fs::write(&path, &custom).unwrap();
+            run("next", Refresh).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+        }
+    }
+
+    #[test]
+    fn legacy_runtime_requires_explicit_update_and_exact_template() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join(".myterminal-data");
+        let home = root.as_path();
+        let crypto = CryptoService::new(home.join("key")).unwrap();
+        let dir = home.join("mcp-runtime");
+        fs::create_dir(&dir).unwrap();
+        let runtime = |body: &[u8]| {
+            let file = dir.join(format!(
+                "myterminal-cli-{:x}{}",
+                Sha256::digest(body),
+                std::env::consts::EXE_SUFFIX
+            ));
+            fs::write(&file, body).unwrap();
+            file
+        };
+        let old = runtime(b"old");
+        let new = runtime(b"new");
+        for name in ["config.toml", ".claude.json", "mcp_config.json"] {
+            let path = home.join(name);
+            let run = |action| setup(&path, Some(&new), home, action, &crypto);
+            let original = setup(&path, Some(&old), home, Inspect, &crypto)
+                .unwrap()
+                .content;
+            fs::write(&path, &original).unwrap();
+            let state = run(Inspect).unwrap();
+            assert!(state.outdated && !state.installed && !state.conflict);
+            run(Refresh).unwrap();
+            assert!(run(Uninstall).is_err() && run(Install).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+            for changed in [
+                original.replace("latest", "custom"),
+                original.replace("--stdio", "--other"),
+            ] {
+                fs::write(&path, changed).unwrap();
+                assert!(run(Inspect).unwrap().conflict && run(Update).is_err());
+            }
+            fs::write(&path, &original).unwrap();
+            fs::write(&old, b"bad").unwrap();
+            assert!(run(Inspect).unwrap().conflict && run(Update).is_err());
+            fs::write(&old, b"old").unwrap();
+            assert!(run(Update).unwrap().installed);
+            let state = run(Inspect).unwrap();
+            assert!(state.installed && !state.outdated && !state.conflict);
+            run(Uninstall).unwrap();
         }
     }
 

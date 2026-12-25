@@ -41,7 +41,7 @@ export function CliSettingsSection({ t, feedback, mcp }: Props) {
   // 只对当前选中的客户端执行操作。确认后由后端再次验证安装凭据。
   const changeInstallation = async (remove = false) => {
     if (!setup || setup.conflict || busy) return;
-    const update = setup.installed && !remove;
+    const update = setup.outdated && !remove;
     if (remove && !confirming) {
       setConfirming(true);
       return;
@@ -134,6 +134,7 @@ export function CliSettingsSection({ t, feedback, mcp }: Props) {
             </button>
           </div>
         )}
+        {mcp && setup?.outdated && !setup.installed && <p className="settings-helper-text">{t('mcpLegacy')}</p>}
         {setup?.conflict && <p className="settings-helper-text">{t('cliConflict')}</p>}
         <p className="settings-helper-text">{t(mcp ? 'mcpUsage' : 'cliUsage')}</p>
       </section>
