@@ -576,7 +576,13 @@ impl StorageService {
                 })
             })
             .collect();
-        self.write_json(&self.connections_path(), &stored?)
+        // 整批加密完成后再写同目录临时文件，避免磁盘写满或进程中断截断已有连接。
+        let bytes = serde_json::to_vec_pretty(&stored?)?;
+        let mut temp = tempfile::NamedTempFile::new_in(&self.data_dir)?;
+        std::io::Write::write_all(temp.as_file_mut(), &bytes)?;
+        temp.as_file().sync_all()?;
+        temp.persist(self.connections_path()).map_err(|e| e.error)?;
+        Ok(())
     }
 
     /// 读取全部 AI 端点，API Key 解密后仅供后端调用使用。

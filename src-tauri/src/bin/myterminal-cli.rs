@@ -63,6 +63,23 @@ fn run_cli() -> Result<i32, AppError> {
             println!("{}", app::HELP);
             return Ok(0);
         }
+        // 密码只能由本地管道提供，拒绝命令行参数和会回显的交互输入。
+        if matches!(parts.as_slice(), [resource, verb, ..] if resource == "connection" && verb == "import")
+        {
+            use std::io::IsTerminal;
+            if parts != ["connection", "import", "--stdin"] || io::stdin().is_terminal() {
+                return Err(AppError::Validation(
+                    "pipe JSON to app connection import --stdin".into(),
+                ));
+            }
+            let input = input::read_text(io::stdin(), 65536)
+                .map_err(|_| AppError::Validation("expected UTF-8 input up to 64 KiB".into()))?;
+            let raw = input.trim_start_matches('\u{feff}');
+            app::validate_import(raw)?;
+            let result = discover_cli()?.post("/app", &json!(["connection", "import", raw]))?;
+            println!("{result}");
+            return Ok(0);
+        }
         if matches!(parts.get(1).map(String::as_str), Some("add" | "set"))
             && parts.last().is_some_and(|s| s == "--stdin")
         {

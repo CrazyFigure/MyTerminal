@@ -10,13 +10,27 @@ use std::{
 use tauri::Manager;
 
 fn run(state: &AppState, args: &[&str], approve: Option<bool>) -> Value {
+    run_input(state, args, approve, None)
+}
+
+fn run_input(state: &AppState, args: &[&str], approve: Option<bool>, input: Option<&str>) -> Value {
+    use std::io::Write;
     let mut child = Command::new(env!("CARGO_BIN_EXE_myterminal-cli"))
         .arg("app")
         .args(args)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    if let Some(raw) = input {
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(raw.as_bytes())
+            .unwrap();
+    }
     let start = Instant::now();
     let mut handled = false;
     let runtime = &state.agent_bridge;
@@ -182,6 +196,49 @@ fn isolated_desktop_approves_cli_changes_and_never_returns_credentials() {
         write(&[resource, "delete", id]);
     }
     // 模拟桌面保存，验证同一 Broker 无需重启即可双向切换，且 SSH 策略始终独立。
+    // 同批导入独立密码和复用的跳板，拒绝时整个连接文件保持原样。
+    let import = ["connection", "import", "--stdin"];
+    let mut rows: Vec<_> = (1..=12)
+        .map(|i| {
+            json!({
+                "name":format!("node-{i}"),"host":format!("node-{i}.test"),"port":2026,
+                "username":"root","password":format!(" fixture-private-{i} 密码 "),
+                "groupPath":"测试/内网","jumpVia":["source"]
+            })
+        })
+        .collect();
+    rows.push(
+        json!({"name":"windows","host":"win.test","protocol":"rdp","port":40046,
+        "username":"Administrator","password":"fixture-private-rdp"}),
+    );
+    let raw = serde_json::to_string(&rows).unwrap();
+    let file = state.storage.connections_file_path();
+    let original = std::fs::read(&file).unwrap();
+    run_input(&state, &import, Some(false), Some(&raw));
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+    let result = run_input(&state, &import, Some(true), Some(&raw));
+    let ids = result["ids"].as_array().unwrap();
+    assert_eq!(ids.len(), 13);
+    let saved = state.storage.load_connections(&state.crypto).unwrap();
+    assert_eq!(saved.len(), 14);
+    assert_eq!(saved[13].id, "source");
+    for (i, row) in saved[..13].iter().enumerate() {
+        assert_eq!(row.id, ids[i]);
+        assert!(row.password == rows[i]["password"]);
+        if i < 12 {
+            assert_eq!(row.jump_hosts.len(), 1);
+            assert!(row.jump_hosts[0].password == "fixture-private");
+            assert_eq!(row.group_path.as_deref(), Some("测试/内网"));
+        } else {
+            assert_eq!(row.protocol, "rdp");
+            assert_eq!(row.port, 40046);
+            assert!(row.jump_hosts.is_empty());
+        }
+    }
+    assert!(!std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("fixture-private"));
+    read(&["connection", "get", &saved[0].id]);
     let set_policy = |enabled| {
         let mut current = state.storage.load_settings(&state.crypto).unwrap();
         current.agent_bridge.auto_execute = false;
@@ -196,6 +253,9 @@ fn isolated_desktop_approves_cli_changes_and_never_returns_credentials() {
     };
     set_policy(true);
     let before = bridge::list_requests(&state.agent_bridge).unwrap().len();
+    let automatic = r#"[{"name":"auto","host":"auto.test","username":"test","password":"fixture-private-auto"}]"#;
+    let imported = run_input(&state, &import, None, Some(automatic));
+    assert_eq!(imported["ids"].as_array().unwrap().len(), 1);
     run(
         &state,
         &["settings", "set", r#"{"shellFontSize":20}"#],

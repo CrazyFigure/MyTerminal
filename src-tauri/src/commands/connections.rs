@@ -349,6 +349,20 @@ pub fn open_rdp_connection(
     }
 }
 
+/// 锁内复核后一次追加，已有连接和运行中的隧道保持原样。
+pub(crate) fn append_connections(
+    state: &AppState,
+    build: impl FnOnce(&[ConnectionProfile]) -> Result<Vec<ConnectionProfile>, AppError>,
+) -> Result<Vec<String>, AppError> {
+    let _operation = lock_tunnel_operations(state)?;
+    let mut current = state.storage.load_connections(&state.crypto)?;
+    let added = build(&current)?;
+    let ids = added.iter().map(|row| row.id.clone()).collect();
+    current.splice(0..0, added);
+    state.storage.save_connections(&current, &state.crypto)?;
+    Ok(ids)
+}
+
 #[tauri::command]
 pub fn create_connection(
     state: State<'_, AppState>,

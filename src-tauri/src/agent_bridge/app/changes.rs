@@ -64,7 +64,7 @@ impl Change {
                     }
                 } else if add {
                     return Err(invalid(
-                        "credentialFrom required; create new credentials in desktop",
+                        "credentialFrom required; use connection import --stdin for new passwords",
                     ));
                 }
                 // 跳板按引用顺序复制单跳认证信息，不递归展开来源的路由。

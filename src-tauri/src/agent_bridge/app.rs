@@ -16,7 +16,12 @@ app connection add '{"name":"dev","host":"dev.lan","username":"me","credentialFr
 app tunnel add '{"connectionId":"ID","name":"db","localPort":15432,"remoteHost":"localhost","remotePort":5432}'
 app local set '{"defaultShellId":"ID"}'
 connection: credentialFrom ID copies login, jumpVia [SSH_ID,...] replaces hops,
-proxyFrom ID copies proxy (null clears). New credentials require desktop.
+proxyFrom ID copies proxy (null clears).
+app connection import --stdin (pipe UTF-8 JSON array, 1..64 rows, max 64 KiB, password login)
+  [{"name":"db","host":"db.lan","username":"me","password":"<secret>","jumpVia":["SSH_ID"]}]
+  Optional: protocol (ssh/rdp), port (22/3389), groupPath, jumpVia (SSH only, max 8 saved IDs).
+  Trusted local source only. Never put passwords in arguments or logs.
+  Duplicate group/name or protocol/host/port/user rejects entire batch. Returns {"ids":["..."]}.
 fields shows writable keys. Commands, args, icons, notes, images and references are write-only."#;
 
 fn invalid(msg: &str) -> AppError {
@@ -245,7 +250,9 @@ fn validate_value(key: &str, v: &Value) -> Result<(), AppError> {
 }
 
 mod changes;
+mod import;
 use changes::Change;
+pub use import::validate_import;
 
 /// 仅加载当前资源所属的配置文件，不读取会话历史和无关凭据。
 fn load(
@@ -320,6 +327,7 @@ fn find<'a>(rows: &'a Value, id: &str) -> Result<&'a Value, AppError> {
 #[derive(Clone, Debug)]
 pub struct Pending {
     op: Operation,
+    encrypted_import: Option<String>,
     digest: String,
     pub(super) preview: String,
 }
@@ -373,6 +381,7 @@ impl Pending {
         Change::build(&op, doc)?;
         Ok(Self {
             op,
+            encrypted_import: None,
             digest,
             preview: serde_json::to_string_pretty(&preview)?,
         })
@@ -417,6 +426,15 @@ impl Pending {
             let report = commands::cli::cc_switch::run(&app, crypto, Some(&self.digest))?;
             return Ok(json!(report.clients));
         }
+        // 审批队列只保留密文，落盘时在连接写锁内复核整个快照。
+        if let Some(payload) = &self.encrypted_import {
+            let state = app.state::<AppState>();
+            let ids = commands::connections::append_connections(&state, |current| {
+                self.rebuild_import(current, crypto, payload)
+            })?;
+            let _ = app.emit("cli-config-changed", "connection");
+            return Ok(json!({"ids":ids}));
+        }
         let change = self.rebuild(load(&self.op, storage, crypto)?)?;
         let id = change.save(&app, &self.op).map_err(AppError::Validation)?;
         let _ = app.emit("cli-config-changed", &self.op.resource);
@@ -437,6 +455,14 @@ pub(super) fn handle(
 ) -> Result<Value, AppError> {
     let args: Vec<String> =
         serde_json::from_str(body).map_err(|_| invalid("invalid app request"))?;
+    // 导入有独立输入契约，不把密码放进普通 patch 或审批预览。
+    if let [resource, verb, raw] = args.as_slice() {
+        if resource == "connection" && verb == "import" {
+            let current = storage.load_connections(crypto)?;
+            let pending = Pending::prepare_import(raw, &current, crypto)?;
+            return submit_write(pending, runtime, storage, crypto, settings);
+        }
+    }
     let op = Operation::parse(&args)?;
     if op.resource == "skill" {
         let app = runtime
@@ -460,6 +486,7 @@ pub(super) fn handle(
             runtime,
             Pending {
                 op,
+                encrypted_import: None,
                 digest,
                 preview,
             },
@@ -473,6 +500,16 @@ pub(super) fn handle(
         return op.read(&doc);
     }
     let pending = Pending::prepare(op, doc)?;
+    submit_write(pending, runtime, storage, crypto, settings)
+}
+
+fn submit_write(
+    pending: Pending,
+    runtime: &AgentBridgeRuntime,
+    storage: &StorageService,
+    crypto: &CryptoService,
+    settings: &AgentBridgeSettings,
+) -> Result<Value, AppError> {
     // 授权仅对新请求生效，SSH 全局开关和连接白名单不参与应用配置审批。
     if settings.cli_config_auto_execute {
         return pending.execute(runtime, storage, crypto, true);
