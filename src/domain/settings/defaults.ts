@@ -66,6 +66,7 @@ export const defaultSettings: AppSettings = {
     cliEnabled: true,
     enabled: false,
     autoExecute: false,
+    cliConfigAutoExecute: false,
     allowedConnectionIds: [],
     defaultTimeoutSec: 60,
     maxOutputBytes: 200000,

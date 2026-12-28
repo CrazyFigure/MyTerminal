@@ -7,7 +7,7 @@ pub const HELP: &str = r#"app RESOURCE fields | get [ID] [field,...] | set [ID] 
   settings bridge sync local (no ID)
   connection tunnel shell preset profile favorite: also list [query] | add JSON | delete ID
   tunnel start|stop ID
-JSON = one object or --stdin. Arrays replace. Writes require desktop approval.
+JSON = one object or --stdin. Arrays replace. Writes require approval unless CLI config auto-execution is enabled in Settings > Execution.
 app settings get themeMode,shellFontSize
 app settings set '{"shellFontSize":16}'
 app connection add '{"name":"dev","host":"dev.lan","username":"me","credentialFrom":"SOURCE_ID"}'
@@ -123,7 +123,7 @@ impl Operation {
         let extra = match self.resource.as_str() {
             "connection" => "id authMethod",
             "tunnel" => "id status",
-            "bridge" => "enabled cliEnabled autoExecute",
+            "bridge" => "enabled cliEnabled autoExecute cliConfigAutoExecute",
             _ if singleton(&self.resource) => "",
             _ => "id",
         };
@@ -364,6 +364,7 @@ impl Pending {
         runtime: &AgentBridgeRuntime,
         storage: &StorageService,
         crypto: &CryptoService,
+        automatic: bool,
     ) -> Result<Value, AppError> {
         // 不在等待审批期间占锁。并行批准的写请求串行复核，避免旧快照覆盖新值。
         static WRITES: Mutex<()> = Mutex::new(());
@@ -374,7 +375,12 @@ impl Pending {
             .ok()
             .and_then(|a| a.clone())
             .ok_or_else(|| invalid("desktop unavailable"))?;
-        if !storage.load_settings(crypto)?.agent_bridge.cli_enabled {
+        // 排队等待写锁期间可能已撤销自动执行权限，落盘前按最新策略复核。
+        let policy = storage.load_settings(crypto)?.agent_bridge;
+        if automatic && !policy.cli_config_auto_execute {
+            return Err(invalid("CLI config auto-execution disabled"));
+        }
+        if !policy.cli_enabled {
             return Err(invalid("CLI disabled"));
         }
         let change = self.rebuild(load(&self.op, storage, crypto)?)?;
@@ -392,6 +398,7 @@ pub(super) fn handle(
     runtime: &AgentBridgeRuntime,
     storage: &StorageService,
     crypto: &CryptoService,
+    settings: &AgentBridgeSettings,
     body: &str,
 ) -> Result<Value, AppError> {
     let args: Vec<String> =
@@ -405,6 +412,10 @@ pub(super) fn handle(
         return op.read(&doc);
     }
     let pending = Pending::prepare(op, doc)?;
+    // 授权仅对新请求生效，SSH 全局开关和连接白名单不参与应用配置审批。
+    if settings.cli_config_auto_execute {
+        return pending.execute(runtime, storage, crypto, true);
+    }
     requests::submit_config(runtime, pending)
 }
 
@@ -442,6 +453,7 @@ mod tests {
             vec!["settings", "set", r#"{"sshKeepaliveIntervalSec":301}"#],
             vec!["bridge", "set", r#"{"autoExecute":true}"#],
             vec!["bridge", "set", r#"{"cliEnabled":false}"#],
+            vec!["bridge", "set", r#"{"cliConfigAutoExecute":true}"#],
             vec!["local", "set", "{}"],
             vec!["local", "set", "hidden"],
             vec!["tunnel", "start"],

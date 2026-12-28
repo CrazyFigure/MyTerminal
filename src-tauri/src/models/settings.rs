@@ -338,6 +338,9 @@ pub struct AgentBridgeSettings {
     /// CLI 单独启停，新配置和缺少此字段的旧配置均默认启用。
     #[serde(default = "default_cli_enabled")]
     pub cli_enabled: bool,
+    /// 仅授权 CLI 修改应用配置。旧配置即使允许远程自动执行，也必须单独开启。
+    #[serde(default)]
+    pub cli_config_auto_execute: bool,
     /// 自动执行开启时全部连接跳过 GUI 审批；关闭时仅连接白名单仍自动执行。
     #[serde(default)]
     pub auto_execute: bool,
@@ -365,6 +368,7 @@ impl Default for AgentBridgeSettings {
         Self {
             enabled: false,
             cli_enabled: default_cli_enabled(),
+            cli_config_auto_execute: false,
             auto_execute: false,
             allowed_connection_ids: Vec::new(),
             default_timeout_sec: default_agent_bridge_timeout_sec(),

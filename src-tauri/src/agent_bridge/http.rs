@@ -201,7 +201,9 @@ pub(super) fn handle_http_request(
             let connections = list_connections(storage, crypto)?;
             serde_json::to_value(connections).map_err(AppError::from)
         }
-        ("POST", "/app") if cli => super::app::handle(runtime, storage, crypto, &request.body),
+        ("POST", "/app") if cli => super::app::handle(
+            runtime, storage, crypto, settings, &request.body,
+        ),
         ("POST", "/sessions/open") => {
             let payload: OpenSessionRequest = decode_request_body(&request.body)?;
             let session = open_agent_session(runtime, storage, crypto, &payload)?;

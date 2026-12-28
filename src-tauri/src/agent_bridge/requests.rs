@@ -219,7 +219,7 @@ fn transfer_request_preview(action: &str, paths: &[String]) -> String {
     lines.join("\n")
 }
 
-/// 应用变更始终人工批准，禁止套用远端命令自动执行策略。
+/// 未获独立自动执行授权的应用变更进入桌面审批。
 pub(super) fn submit_config(
     runtime: &AgentBridgeRuntime,
     pending: app::Pending,
@@ -416,7 +416,7 @@ fn execute_action(
     action: &AgentAction,
 ) -> Result<Value, AppError> {
     match action {
-        AgentAction::Configure(pending) => pending.execute(runtime, storage, crypto),
+        AgentAction::Configure(pending) => pending.execute(runtime, storage, crypto, false),
         AgentAction::RunCommand(payload) => serde_json::to_value(run_agent_command(
             runtime, storage, crypto, settings, payload,
         )?)

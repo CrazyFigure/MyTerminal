@@ -181,5 +181,44 @@ fn isolated_desktop_approves_cli_changes_and_never_returns_credentials() {
         assert!(result.get("command").is_none());
         write(&[resource, "delete", id]);
     }
+    // 模拟桌面保存，验证同一 Broker 无需重启即可双向切换，且 SSH 策略始终独立。
+    let set_policy = |enabled| {
+        let mut current = state.storage.load_settings(&state.crypto).unwrap();
+        current.agent_bridge.auto_execute = false;
+        current.agent_bridge.cli_config_auto_execute = enabled;
+        myterminal::commands::save_app_settings(app.handle().clone(), state.clone(), current)
+            .unwrap();
+        let policy = read(&["bridge", "get", "cliConfigAutoExecute,autoExecute"]);
+        assert_eq!(
+            policy,
+            json!({"cliConfigAutoExecute":enabled,"autoExecute":false})
+        );
+    };
+    set_policy(true);
+    let before = bridge::list_requests(&state.agent_bridge).unwrap().len();
+    run(
+        &state,
+        &["settings", "set", r#"{"shellFontSize":20}"#],
+        None,
+    );
+    run(
+        &state,
+        &["connection", "set", "source", r#"{"name":"automatic"}"#],
+        None,
+    );
+    assert_eq!(
+        read(&["connection", "get", "source", "name"])["name"],
+        "automatic"
+    );
+    assert_eq!(
+        bridge::list_requests(&state.agent_bridge).unwrap().len(),
+        before
+    );
+    set_policy(false);
+    run(&state, &edit, Some(false));
+    assert_eq!(
+        read(&["settings", "get", "shellFontSize"])["shellFontSize"],
+        20
+    );
     bridge::stop_server(&state.agent_bridge, &state.storage).unwrap();
 }

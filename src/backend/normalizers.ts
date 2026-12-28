@@ -292,6 +292,7 @@ export const normalizeSettings = (settings: AppSettings): AppSettings => ({
     cliEnabled: settings.agentBridge?.cliEnabled ?? true,
     enabled: Boolean(settings.agentBridge?.enabled),
     autoExecute: Boolean(settings.agentBridge?.autoExecute),
+    cliConfigAutoExecute: settings.agentBridge?.cliConfigAutoExecute === true,
     allowedConnectionIds: Array.from(
       new Set(settings.agentBridge?.allowedConnectionIds ?? []),
     ),

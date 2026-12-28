@@ -58,30 +58,36 @@ export function ExecutionSettingsSection({
           </button>
         </div>
         <div className="form-grid settings-single-column-grid">
-          <div className="agent-toggle-field settings-inline-toggle">
-            <span>{t("fieldAgentBridgeAutoExecute")}</span>
-            <div className="settings-inline-toggle-control">
-              <input
-                aria-label={t("fieldAgentBridgeAutoExecute")}
-                checked={draftSettings.agentBridge.autoExecute}
-                type="checkbox"
-                onChange={(event) =>
-                  onUpdate((current) => ({
-                    ...current,
-                    agentBridge: {
-                      ...current.agentBridge,
-                      autoExecute: event.target.checked,
-                    },
-                  }))
-                }
-              />
-              <strong>
-                {draftSettings.agentBridge.autoExecute
-                  ? t("enabled")
-                  : t("disabled")}
-              </strong>
-            </div>
-          </div>
+          {/* 两种授权分别保存，关闭远程自动执行后仍可单独允许 CLI 配置变更。 */}
+          {(["autoExecute", "cliConfigAutoExecute"] as const).map((key) => {
+            const config = key === "cliConfigAutoExecute";
+            const label = t(config ? "fieldCliConfigAutoExecute" : "fieldAgentBridgeAutoExecute");
+            const checked = draftSettings.agentBridge[key];
+            return (
+              <div key={key} className="agent-toggle-field settings-inline-toggle">
+                <span>{label}</span>
+                <div className="settings-inline-toggle-control">
+                  <input
+                    aria-label={label}
+                    aria-describedby={config ? "cli-config-auto-hint" : undefined}
+                    checked={checked}
+                    type="checkbox"
+                    onChange={(event) => {
+                      const value = event.target.checked;
+                      onUpdate((current) => ({
+                        ...current,
+                        agentBridge: { ...current.agentBridge, [key]: value },
+                      }));
+                    }}
+                  />
+                  <strong>{checked ? t("enabled") : t("disabled")}</strong>
+                </div>
+              </div>
+            );
+          })}
+          <p id="cli-config-auto-hint" className="settings-helper-text">
+            {t("fieldCliConfigAutoExecuteDesc")}
+          </p>
           <div className="agent-toggle-field settings-inline-toggle">
             <Tooltip content={t("fieldAgentBridgeVisibleExecutionDesc")} side="right">
               <span>

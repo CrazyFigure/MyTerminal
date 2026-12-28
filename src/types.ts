@@ -91,6 +91,8 @@ export interface AgentBridgeSettings {
   enabled: boolean;
   /** 自动执行开启时全部连接跳过 GUI 审批；关闭时仅 allowedConnectionIds 中的连接自动执行。 */
   autoExecute: boolean;
+  /** 仅用于 CLI 修改应用配置，独立于远程连接审批。 */
+  cliConfigAutoExecute: boolean;
   /** 自动执行关闭时仍允许自动执行的连接白名单。 */
   allowedConnectionIds: string[];
   /** Agent 命令默认超时秒数，防止外部工具长时间占用远端 channel。 */

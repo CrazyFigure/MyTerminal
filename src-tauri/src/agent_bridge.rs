@@ -2014,6 +2014,7 @@ mod tests {
         let settings = AgentBridgeSettings {
             enabled: true,
             cli_enabled: true,
+            cli_config_auto_execute: false,
             auto_execute: true,
             allowed_connection_ids: vec!["safe".into()],
             default_timeout_sec: 60,
@@ -2030,6 +2031,7 @@ mod tests {
         let settings = AgentBridgeSettings {
             enabled: true,
             cli_enabled: true,
+            cli_config_auto_execute: false,
             auto_execute: false,
             allowed_connection_ids: vec!["safe".into()],
             default_timeout_sec: 60,

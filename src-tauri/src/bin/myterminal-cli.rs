@@ -932,6 +932,7 @@ mod tests {
                 serde_json::from_value(json!({"enabled": enabled})).unwrap();
             assert_eq!(old.enabled, enabled);
             assert!(old.cli_enabled);
+            assert!(!old.cli_config_auto_execute);
         }
     }
 
@@ -946,6 +947,8 @@ mod tests {
         let crypto = CryptoService::new(storage.key_path()).unwrap();
         let mut settings = AppSettings::default();
         assert!(settings.agent_bridge.cli_enabled);
+        assert!(!settings.agent_bridge.cli_config_auto_execute);
+        settings.agent_bridge.cli_config_auto_execute = true;
         settings.agent_bridge.cli_enabled = false;
         settings.agent_bridge.enabled = true;
         settings.agent_bridge.auto_execute = true;
@@ -954,6 +957,7 @@ mod tests {
         let loaded = storage.load_settings(&crypto).unwrap();
         assert!(loaded.agent_bridge.enabled);
         assert!(!loaded.agent_bridge.cli_enabled);
+        assert!(loaded.agent_bridge.cli_config_auto_execute);
         assert!(loaded.agent_bridge.auto_execute);
 
         // 测试仅删除由本用例创建且带固定前缀的临时目录，不触碰用户数据目录。
