@@ -144,7 +144,7 @@ src-tauri/src/
 - `settings` 管理界面、终端、资源、AI 对话偏好和分组，`local` 管理默认终端，`bridge` 管理执行超时、输出上限和可见执行，`sync` 管理同步计划和备份数量。用 `get 字段1,字段2` 获取部分字段，`set --stdin` 从 UTF-8 标准输入读取单个 JSON 对象（上限 64 KiB），只合并指定字段，数组整体替换。
 - `connection`、`tunnel`、`shell`、`preset`、`profile`、`favorite` 支持 `list [关键词]`、`get ID [字段]`、`add JSON`、`set ID JSON` 和 `delete ID`。隧道另支持 `start ID`、`stop ID`。命令正文、参数、备注、图标和背景图等不回读，搜索只匹配公开字段。
 - 连接的 `credentialFrom` 复制已有连接的主机认证信息，`jumpVia` 按 SSH 连接 ID 数组设置跳板，`proxyFrom` 按 ID 复制代理，传 null 清除。复制后各自独立。新凭据只能在桌面填写。不要在备注、命令或普通字段中放入密码。
-- 应用修改默认逐次审批。在「设置 > 执行」开启「CLI 自动修改应用配置」并保存后，新的配置写入、删除、凭据复用和隧道操作可免审批。此权限独立于 SSH 自动执行和连接白名单，CLI 只能通过 `app bridge get cliConfigAutoExecute` 查询。批准前核对源和目标，尤其是主机、代理、监听地址和本地启动命令。审批期间对应配置变化时须重新请求。写入复用桌面命令，`cli-config-changed` 仅通知资源名，前端按需刷新。CLI 不提供修改授权策略、导出凭据或读取系统剪贴板的接口。
+- 应用修改默认逐次审批。在「设置 > 执行」开启「CLI 自动修改应用配置」并保存后，新的配置写入、删除、凭据复用和隧道操作可免审批。此权限独立于 SSH 自动执行和连接白名单，用 `app bridge get cliConfigAutoExecute` 查询，用 `app bridge set '{"cliConfigAutoExecute":true}'` 申请开启。按修改前的策略审批，开启须在桌面批准，开启后可传 false 直接关闭。批准前核对源和目标，尤其是主机、代理、监听地址和本地启动命令。审批期间对应配置变化时须重新请求。写入复用桌面命令，`cli-config-changed` 仅通知资源名，前端按需刷新。CLI 不提供修改 SSH 授权策略、导出凭据或读取系统剪贴板的接口。
 
 ## MCP Bridge 接入
 

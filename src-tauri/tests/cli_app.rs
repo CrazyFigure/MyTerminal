@@ -220,5 +220,25 @@ fn isolated_desktop_approves_cli_changes_and_never_returns_credentials() {
         read(&["settings", "get", "shellFontSize"])["shellFontSize"],
         20
     );
+    // CLI 申请开启时按变更前的策略审批，拒绝不生效，主动关闭后下一次写入恢复审批。
+    let enable = ["bridge", "set", r#"{"cliConfigAutoExecute":true}"#];
+    let disable = ["bridge", "set", r#"{"cliConfigAutoExecute":false}"#];
+    let policy = || read(&["bridge", "get", "cliConfigAutoExecute,autoExecute"]);
+    run(&state, &enable, Some(false));
+    assert_eq!(policy()["cliConfigAutoExecute"], false);
+    write(&enable);
+    assert_eq!(
+        policy(),
+        json!({"cliConfigAutoExecute":true,"autoExecute":false})
+    );
+    run(&state, &edit, None);
+    assert_eq!(
+        read(&["settings", "get", "shellFontSize"])["shellFontSize"],
+        19
+    );
+    run(&state, &disable, None);
+    assert_eq!(policy()["cliConfigAutoExecute"], false);
+    run(&state, &enable, Some(false));
+    assert_eq!(policy()["cliConfigAutoExecute"], false);
     bridge::stop_server(&state.agent_bridge, &state.storage).unwrap();
 }

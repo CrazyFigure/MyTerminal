@@ -7,7 +7,8 @@ pub const HELP: &str = r#"app RESOURCE fields | get [ID] [field,...] | set [ID] 
   settings bridge sync local (no ID)
   connection tunnel shell preset profile favorite: also list [query] | add JSON | delete ID
   tunnel start|stop ID
-JSON = one object or --stdin. Arrays replace. Writes require approval unless CLI config auto-execution is enabled in Settings > Execution.
+JSON = one object or --stdin. Arrays replace. Writes follow the current CLI config policy.
+app bridge set '{"cliConfigAutoExecute":true}'  (desktop approval required to enable; false disables)
 app settings get themeMode,shellFontSize
 app settings set '{"shellFontSize":16}'
 app connection add '{"name":"dev","host":"dev.lan","username":"me","credentialFrom":"SOURCE_ID"}'
@@ -25,7 +26,7 @@ fn invalid(msg: &str) -> AppError {
 fn fields(resource: &str) -> Result<&'static str, AppError> {
     Ok(match resource {
         "settings" => "uiLanguage themeMode updateChannel runtimeResourceRefreshIntervalSec runtimeResourceSource sshKeepaliveIntervalSec shellLatinFontFamily shellCjkFontFamily shellFontFamily shellFontSize shellLineHeight agentChatLatinFontFamily agentChatCjkFontFamily agentChatFontSize agentChatLineHeight agentChatAutoCompact agentChatCompactThreshold agentChatPasteBlockThreshold uiLatinFontFamily uiCjkFontFamily uiFontSize terminalBackground terminalForeground accentColor backgroundImage terminalBackgroundImageOpacity terminalBackgroundImageFit terminalRightClickBehavior terminalLineWrapMode terminalMatchSelection terminalCommandInputHighlight terminalCommandInputColor terminalCommandInputBold terminalGutterShowLineNumber terminalGutterShowTimestamp compactSidebar showCommandGhost localTerminalNotificationEnabled localTerminalNotificationOnlyWhenBackground connectionGroups connectionOrder quickCommands",
-        "bridge" => "defaultTimeoutSec maxOutputBytes visibleExecution",
+        "bridge" => "defaultTimeoutSec maxOutputBytes visibleExecution cliConfigAutoExecute",
         "sync" => "autoSyncEnabled autoSyncIntervalMinutes maxBackups",
         "local" => "shellPath defaultShellId",
         "connection" => "protocol name groupPath host port username note credentialFrom jumpVia proxyFrom",
@@ -114,6 +115,10 @@ impl Operation {
         })
     }
 
+    fn enables_auto_execution(&self) -> bool {
+        self.resource == "bridge" && self.patch["cliConfigAutoExecute"] == true
+    }
+
     pub fn schema(&self) -> Option<Value> {
         (self.verb == "fields").then(|| json!(fields(&self.resource).unwrap()))
     }
@@ -123,7 +128,7 @@ impl Operation {
         let extra = match self.resource.as_str() {
             "connection" => "id authMethod",
             "tunnel" => "id status",
-            "bridge" => "enabled cliEnabled autoExecute cliConfigAutoExecute",
+            "bridge" => "enabled cliEnabled autoExecute",
             _ if singleton(&self.resource) => "",
             _ => "id",
         };
@@ -311,12 +316,19 @@ fn digest(doc: &Value) -> [u8; 32] {
 
 impl Pending {
     pub(super) fn label(&self) -> String {
+        // 收起的审批卡片也必须显示此次操作将持续放行后续写入。
+        if self.op.enables_auto_execution() {
+            return "bridge set · 开启 CLI 自动修改应用配置".into();
+        }
         format!("{} {}", self.op.resource, self.op.verb)
     }
     /// 审批队列只保存公开参数和版本指纹，不保留解密后的配置。
     fn prepare(op: Operation, doc: Value) -> Result<Self, AppError> {
         let digest = digest(&doc);
         let mut preview = json!({"resource":op.resource,"action":op.verb,"changes":op.patch});
+        if op.enables_auto_execution() {
+            preview["warning"] = json!("批准后，所有接入此实例的 CLI 客户端均可免审批修改配置、删除连接、复用凭据、管理隧道和更改本地启动命令，直至关闭。");
+        }
         if op.verb != "add" && !singleton(&op.resource) {
             preview["target"] = op.project(op.target(&doc)?)?;
         }
@@ -438,6 +450,20 @@ mod tests {
     }
 
     #[test]
+    fn bridge_policy_requires_boolean_and_warns_before_enabling() {
+        let doc = json!(AppSettings::default());
+        let parse_policy = |body: &str| parse(&["bridge", "set", body]).unwrap();
+        let pending = Pending::prepare(
+            parse_policy(r#"{"cliConfigAutoExecute":true}"#),
+            doc.clone(),
+        )
+        .unwrap();
+        assert!(pending.label().contains("开启"));
+        assert!(pending.preview.contains("免审批"));
+        assert!(Pending::prepare(parse_policy(r#"{"cliConfigAutoExecute":"true"}"#), doc).is_err());
+    }
+
+    #[test]
     fn forbids_secrets_malformed_and_out_of_range_inputs() {
         for args in [
             vec!["connection", "set", "src", r#"{"password":"hidden"}"#],
@@ -453,7 +479,7 @@ mod tests {
             vec!["settings", "set", r#"{"sshKeepaliveIntervalSec":301}"#],
             vec!["bridge", "set", r#"{"autoExecute":true}"#],
             vec!["bridge", "set", r#"{"cliEnabled":false}"#],
-            vec!["bridge", "set", r#"{"cliConfigAutoExecute":true}"#],
+            vec!["bridge", "set", r#"{"allowedConnectionIds":["id"]}"#],
             vec!["local", "set", "{}"],
             vec!["local", "set", "hidden"],
             vec!["tunnel", "start"],
