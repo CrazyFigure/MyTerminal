@@ -162,10 +162,11 @@ fn shell_command_flag(shell_stem: &str) -> Option<&'static str> {
 
 /// 去掉 Windows 可执行文件后缀，让 shell_command_flag 只需匹配 Shell 主名。
 fn strip_executable_suffix(shell_name: &str) -> String {
-    shell_name
+    let normalized = shell_name.to_ascii_lowercase();
+    normalized
         .strip_suffix(".exe")
-        .unwrap_or(shell_name)
-        .to_ascii_lowercase()
+        .unwrap_or(&normalized)
+        .to_string()
 }
 
 /// 从本地终端启动命令中提取首个可执行文件名，供宿主按目标 TUI 注入兼容环境变量。
@@ -238,8 +239,9 @@ fn build_local_terminal_command(
     if !shell_args.is_empty() {
         builder.args(shell_args);
     }
-    let trimmed_command = command.trim();
-    if trimmed_command.is_empty() {
+    // CLI 与桌面预设统一裁剪，传给各类 Shell 的内容与空命令判断一致。
+    let command = command.trim();
+    if command.is_empty() {
         return builder;
     }
     let shell_stem = strip_executable_suffix(&shell_name);
@@ -650,7 +652,8 @@ mod tests {
             (
                 "wsl.exe",
                 &["-d", "Ubuntu"],
-                &["-d", "Ubuntu", "--", "bash", "-lic", "dsh web"],
+                // 发行版参数由 extra_args 统一拼入，尾部只检查命令部分。
+                &["--", "bash", "-lic", "dsh web"],
             ),
             ("/usr/bin/fish", &[], &["-c", "dsh web"]),
         ];
