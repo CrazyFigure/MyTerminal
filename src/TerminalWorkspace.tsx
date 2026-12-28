@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type WheelEvent as ReactWheelEvent } from 'react';
 import { Terminal } from '@xterm/xterm';
+import { ClipboardPaste, Copy, Search, Star } from 'lucide-react';
 import { FitAddon } from '@xterm/addon-fit';
 import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
 
@@ -2653,6 +2654,7 @@ export function TerminalWorkspace({
 
       {terminalContextMenu ? (
         <ViewportClampedMenu className="context-menu terminal-context-menu" x={terminalContextMenu.x} y={terminalContextMenu.y}>
+          {/* 图标继承菜单文字颜色，随明暗主题和按钮状态同步变化。 */}
           <button
             className="context-menu-item"
             disabled={!terminalContextMenu.selectedText}
@@ -2666,6 +2668,7 @@ export function TerminalWorkspace({
             }}
             type="button"
           >
+            <Copy size={14} aria-hidden="true" />
             {translate(settings.uiLanguage, 'terminalMenuCopy')}
           </button>
           <button
@@ -2677,6 +2680,7 @@ export function TerminalWorkspace({
             }}
             type="button"
           >
+            <ClipboardPaste size={14} aria-hidden="true" />
             {translate(settings.uiLanguage, 'terminalMenuPaste')}
           </button>
           <button
@@ -2687,6 +2691,7 @@ export function TerminalWorkspace({
             }}
             type="button"
           >
+            <Search size={14} aria-hidden="true" />
             {translate(settings.uiLanguage, 'terminalMenuSearch')}
           </button>
           {/* 收藏命令：唤起弹窗编辑，若有选中文本则自动预填 */}
@@ -2702,6 +2707,7 @@ export function TerminalWorkspace({
             }}
             type="button"
           >
+            <Star size={14} aria-hidden="true" />
             {translate(settings.uiLanguage, 'terminalMenuFavorite')}
           </button>
         </ViewportClampedMenu>
