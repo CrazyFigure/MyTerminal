@@ -1,6 +1,7 @@
 /* 本模块由 App 入口按功能域拆出，保留原组件行为与状态订阅方式。 */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { Check, Copy, Folder, FolderMinus, GripVertical, Pencil, Play, Plus, Save, Trash2, X } from 'lucide-react';
+import { Check, Copy, Folder, FolderMinus, GripVertical, Pencil, Play, Plus, Save, Search, Trash2, X } from 'lucide-react';
+import { searchConnections } from '../domain/connections/search';
 import { ProtocolIcon } from './ProtocolIcon';
 import { useShallow } from 'zustand/react/shallow';
 import { translate, type TranslationKey } from '../i18n';
@@ -339,15 +340,30 @@ export function ConnectionManagerModal({ open, onClose }: { open: boolean; onClo
     translate(settings.uiLanguage, key, replacements);
   const orderedConnections = useMemo(() => sortConnectionsByOrder(connections, settings.connectionOrder), [connections, settings.connectionOrder]);
   const orderedGroupPaths = useMemo(() => collectOrderedGroupPaths(settings.connectionGroups, connections), [connections, settings.connectionGroups]);
-  const groups = useMemo(() => buildConnectionGroupTree(settings.connectionGroups, orderedConnections), [orderedConnections, settings.connectionGroups]);
+  const [query, setQuery] = useState('');
+  const ungroupedLabel = t('ungroupedConnections');
+  const search = useMemo(
+    () => searchConnections(query, orderedConnections, orderedGroupPaths, ungroupedLabel),
+    [query, orderedConnections, orderedGroupPaths, ungroupedLabel],
+  );
+  const groups = useMemo(
+    () => buildConnectionGroupTree(search?.groupPaths ?? settings.connectionGroups, search?.connections ?? orderedConnections),
+    [search, orderedConnections, settings.connectionGroups],
+  );
+  // 搜索时跨分组展示，清空恢复原选择，点击目录则直接进入该分组。
+  const selectGroup = (path: string) => {
+    setQuery('');
+    setSelectedGroupPath(path);
+  };
   const firstSelectableGroupPath = orderedGroupPaths[0] ?? ungroupedGroupPath;
   const visibleConnections = useMemo(() => {
+    if (search) return search.connections;
     if (selectedGroupPath === ungroupedGroupPath) {
       return orderedConnections.filter((connection) => !normalizeConnectionGroupPath(connection.groupPath));
     }
 
     return orderedConnections.filter((connection) => isConnectionInExactGroupPath(connection.groupPath, selectedGroupPath));
-  }, [orderedConnections, selectedGroupPath]);
+  }, [orderedConnections, selectedGroupPath, search]);
   const connectionTableGridTemplate = useMemo(
     () => `${connectionTableColumnWidths.map((width) => `${width}px`).join(' ')} minmax(${connectionTableActionMinWidth}px, 1fr)`,
     [connectionTableColumnWidths],
@@ -529,11 +545,6 @@ export function ConnectionManagerModal({ open, onClose }: { open: boolean; onClo
     setDropTarget(null);
     void moveConnectionToGroup(connectionId, groupPath === ungroupedGroupPath ? undefined : groupPath);
   };
-  const handleDuplicateConnection = (connectionId: string) => {
-    // 复制连接遵循当前左侧选中的目录；固定的未分组入口等价于清空 groupPath。
-    const targetGroupPath = selectedGroupPath === ungroupedGroupPath ? undefined : selectedGroupPath;
-    void duplicateConnection(connectionId, targetGroupPath);
-  };
   const handleReorderGroup = (sourcePath: string, targetPath: string, placement: InsertPlacement) => {
     setDragState(null);
     setDropTarget(null);
@@ -640,6 +651,7 @@ export function ConnectionManagerModal({ open, onClose }: { open: boolean; onClo
   useEffect(() => {
     if (!open) {
       managerWasOpenRef.current = false;
+      setQuery('');
       setDragState(null);
       setDropTarget(null);
       return;
@@ -731,9 +743,34 @@ export function ConnectionManagerModal({ open, onClose }: { open: boolean; onClo
   return (
     <div className="modal-backdrop">
       <div className="modal card modal-wide">
-        <div className="modal-header">
+        <div className="modal-header connection-manager-header">
           <div>
             <h3>{t('connectionManagerTitle')}</h3>
+          </div>
+          <div className="history-search-container">
+            <Search className="history-search-icon" size={14} />
+            <input
+              className="history-search-input"
+              aria-label={t('connectionSearchPlaceholder')}
+              placeholder={t('connectionSearchPlaceholder')}
+              autoComplete="off"
+              spellCheck={false}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && query && !event.nativeEvent.isComposing) {
+                  event.stopPropagation();
+                  setQuery('');
+                }
+              }}
+            />
+            {query && (
+              <Tooltip content={t('clear')} delayDuration={100} side="top">
+                <button className="history-search-clear-button" aria-label={t('clear')} onClick={() => setQuery('')} type="button">
+                  <X size={12} />
+                </button>
+              </Tooltip>
+            )}
           </div>
           <div className="section-row compact">
             <button
@@ -856,9 +893,9 @@ export function ConnectionManagerModal({ open, onClose }: { open: boolean; onClo
 
             <ConnectionGroupTree
               nodes={groups}
-              selectedPath={selectedGroupPath}
+              selectedPath={search ? '' : selectedGroupPath}
               onDelete={requestDeleteGroup}
-              onSelect={setSelectedGroupPath}
+              onSelect={selectGroup}
               dragState={dragState}
               dropTarget={dropTarget}
               onStartGroupDrag={(event, path, label) => startConnectionManagerDrag(event, { type: 'group', path, label })}
@@ -883,15 +920,15 @@ export function ConnectionManagerModal({ open, onClose }: { open: boolean; onClo
             />
             <div
               data-ungrouped-drop-target="true"
-              className={`connection-group-row connection-group-row-ungrouped ${selectedGroupPath === ungroupedGroupPath ? 'is-selected' : ''} ${dropTarget?.type === 'connection-ungrouped' ? 'is-drop-target' : ''} ${dropTarget?.type === 'group-end' ? 'is-drop-before' : ''}`}
+              className={`connection-group-row connection-group-row-ungrouped ${!search && selectedGroupPath === ungroupedGroupPath ? 'is-selected' : ''} ${dropTarget?.type === 'connection-ungrouped' ? 'is-drop-target' : ''} ${dropTarget?.type === 'group-end' ? 'is-drop-before' : ''}`}
               // 未分组行与根级分组保持相同的 2px 紧凑左内边距
-              style={{ paddingLeft: '2px' }}
+              style={{ paddingLeft: '2px', display: search && !search.showUngrouped ? 'none' : undefined }}
             >
               <span className="drag-handle drag-handle-placeholder" aria-hidden="true" />
               {/* 未分组连接：采用带横杠减号的 FolderMinus 图标，表明无所属自定义分组，与树状管理连接解耦 */}
               <button
                 className="connection-group-button"
-                onClick={() => setSelectedGroupPath(ungroupedGroupPath)}
+                onClick={() => selectGroup(ungroupedGroupPath)}
                 type="button"
               >
                 <FolderMinus size={14} />
@@ -999,7 +1036,7 @@ export function ConnectionManagerModal({ open, onClose }: { open: boolean; onClo
                           </button>
                         </Tooltip>
                         <Tooltip content={t('copy')} side="top">
-                          <button aria-label={t('copy')} className="icon-button tiny" onClick={() => handleDuplicateConnection(connection.id)} type="button">
+                          <button aria-label={t('copy')} className="icon-button tiny" onClick={() => void duplicateConnection(connection.id, connection.groupPath)} type="button">
                             <Copy size={14} />
                           </button>
                         </Tooltip>
@@ -1013,7 +1050,7 @@ export function ConnectionManagerModal({ open, onClose }: { open: boolean; onClo
                   ))
                 ) : (
                   <div className="empty-state">
-                    {selectedGroupPath ? t('noConnectionsInGroup') : t('connectionManagerEmpty')}
+                    {search ? t('connectionSearchEmpty') : selectedGroupPath ? t('noConnectionsInGroup') : t('connectionManagerEmpty')}
                   </div>
                 )}
               </div>

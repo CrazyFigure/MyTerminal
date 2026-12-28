@@ -4792,6 +4792,22 @@ body.theme-dark img[src*="kimi.svg"],
   --modal-fixed-height: min(360px, calc(100vh - 48px));
 }
 
+/* 两侧等宽让搜索框对齐弹窗中心，窄窗口优先为标题和操作按钮留空间。 */
+.modal-header.connection-manager-header {
+  display: grid;
+  grid-template-columns: 1fr minmax(60px, min(40%, 420px)) 1fr;
+  align-items: center;
+  gap: 12px;
+}
+
+.connection-manager-header > .section-row {
+  justify-self: end;
+}
+
+.modal-header.connection-manager-header input {
+  cursor: text;
+}
+
 .modal-wide {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
