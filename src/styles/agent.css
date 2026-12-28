@@ -1917,3 +1917,21 @@
 .cli-settings button:enabled:active {
   transform: translateY(1px);
 }
+
+/* 同一行对照各端状态，小窗口按客户端整体换行。 */
+.skill-client-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  font-size: 13px;
+}
+
+.skill-client-status strong {
+  margin-inline-start: 4px;
+  font-weight: 500;
+  color: var(--app-muted);
+}
+
+.skill-client-status :is([data-status='outdated'], [data-status='copyOutdated'], [data-status='conflict']) strong {
+  color: var(--app-accent);
+}

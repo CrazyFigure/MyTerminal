@@ -138,6 +138,12 @@ src-tauri/src/
 - 文件和管道输入的脚本、长命令、多行命令经原有审批后使用 SSH exec。超过 24 KiB 时通过 SSH 通道分块发送，远端需要 sh、cat 和 wc，核对字节数后才执行。文本写入 `file write` 也支持 `--file` 和 `--stdin`，保留原始换行和 BOM，最大 4 MiB。
 - 命令结果为 JSON。进程退出码 0 表示成功，1 表示参数、连接或审批错误，2 表示远程命令失败，3 表示超时。远端退出码见 `exitCode`，输出截断见 `truncated`。
 
+### Skill 状态和 CC Switch 同步
+
+- 设置页和 `myterminal-cli app skill get` 分别检查每个客户端。正式版启动时只自动更新可验证的直接安装。CC Switch 本地副本不继承 MyTerminal 的卸载权限。
+- 手动选择「同步 CC Switch」或执行 `myterminal-cli app skill sync`，确认后更新默认目录 `~/.cc-switch` 下的本地 myterminal 单文件 Skill、描述和内容摘要。仅同步已启用且与主文件完全一致的 Codex、Claude Code 和 Antigravity 副本。跳过缺失、独立安装、修改过和链接形式的副本。CLI 发起的同步始终需要桌面批准。
+- 主文件必须匹配已知模板及数据库摘要。更改 Skill 模板时在 `commands/cli/cc_switch.rs` 保留上一版 LF 模板摘要，以便核对旧版本。开发版不能写 CC Switch 数据。
+
 ### CLI 应用管理
 
 - `myterminal-cli app --help` 和 `app settings fields` 离线可查。其余命令通过已鉴权的 CLI 入口 `POST /app` 访问当前实例，MCP 工具清单保持不变。多实例写入建议用 `MYTERMINAL_DATA_DIR` 固定目标。

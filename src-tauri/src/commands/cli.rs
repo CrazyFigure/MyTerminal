@@ -1,4 +1,5 @@
 //! CLI 接入使用随应用更新的可执行文件。MCP 长驻进程仍使用独立的指纹副本。
+pub mod cc_switch;
 pub mod mcp;
 mod ownership;
 
@@ -130,14 +131,8 @@ pub struct CliSetup {
     content: String,
 }
 
-/// 仅在内置客户端目录下创建文件，既有同名 Skill 即使内容不同也不覆盖。
-fn setup(
-    home: PathBuf,
-    target: SkillTarget,
-    executable: Option<String>,
-    action: SkillAction,
-    crypto: &CryptoService,
-) -> Result<CliSetup, AppError> {
+/// 状态检查、安装与 CC Switch 副本比对共用客户端路径。
+fn skill_path(home: &Path, target: SkillTarget) -> (PathBuf, usize) {
     let root = match target {
         SkillTarget::Codex => std::env::var_os("CODEX_HOME")
             .map(PathBuf::from)
@@ -155,10 +150,26 @@ fn setup(
     path.extend(["skills", "myterminal", "SKILL.md"]);
     // 从安装根目录到文件父目录逐层记录归属，不能越过客户端根目录。
     let depth = path.components().count() - root.components().count();
-    let content = include_str!("../../../skills/myterminal/SKILL.md").replace(
+    (path, depth)
+}
+
+fn template(executable: Option<&str>) -> String {
+    include_str!("../../../skills/myterminal/SKILL.md").replace(
         "`myterminal-cli`",
-        &format!("`{}`", executable.as_deref().unwrap_or("myterminal-cli")),
-    );
+        &format!("`{}`", executable.unwrap_or("myterminal-cli")),
+    )
+}
+
+/// 仅在内置客户端目录下创建文件，既有同名 Skill 即使内容不同也不覆盖。
+fn setup(
+    home: PathBuf,
+    target: SkillTarget,
+    executable: Option<String>,
+    action: SkillAction,
+    crypto: &CryptoService,
+) -> Result<CliSetup, AppError> {
+    let (path, depth) = skill_path(&home, target);
+    let content = template(executable.as_deref());
     match action {
         SkillAction::Refresh | SkillAction::Inspect => {}
         SkillAction::Install => {

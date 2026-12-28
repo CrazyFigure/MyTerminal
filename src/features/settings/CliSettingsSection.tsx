@@ -7,6 +7,15 @@ import type { TranslationKey } from '../../i18n';
 
 type Setup = Awaited<ReturnType<typeof backend.cliSetup>>;
 type Target = Parameters<typeof backend.cliSetup>[0];
+type Report = Awaited<ReturnType<typeof backend.skillStatus>>;
+const names: Record<string, string> = {
+  codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity', agents: '.agents', ccSwitch: 'CC Switch',
+};
+const labels = {
+  current: 'skillCurrent', outdated: 'skillOutdated', conflict: 'skillConflict', missing: 'skillMissing',
+  external: 'skillExternal', copyOutdated: 'skillCopyOutdated',
+} as const;
+
 type Props = {
   mcp: boolean;
   t: (key: TranslationKey) => string;
@@ -27,16 +36,42 @@ export function CliSettingsSection({ t, feedback, mcp }: Props) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [report, setReport] = useState<Report>();
+  const [review, setReview] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const managedCopy = !mcp && ['external', 'copyOutdated'].includes(report?.clients[target] ?? '');
   useEffect(() => {
     let current = true;
     setError('');
     setSetup(undefined);
+    if (!mcp) {
+      void backend.skillStatus().then(
+        (result) => { if (current) setReport(result); },
+        (reason) => { if (current) { setReport(undefined); setError(String(reason)); } },
+      );
+    }
     void backend.cliSetup(target, 'inspect', mcp).then(
       (result) => { if (current) setSetup(result); },
       (reason) => { if (current) setError(String(reason)); },
     );
     return () => { current = false; };
-  }, [target, mcp]);
+  }, [target, mcp, refresh]);
+
+  // 预览期间锁定目标；失败后重新检查，不复用过期的确认。
+  const syncCopies = async () => {
+    if (!report?.revision || busy) return;
+    setBusy(true);
+    try {
+      setReport(await backend.skillStatus(report.revision));
+      feedback('success', t('skillSynced'));
+    } catch (reason) {
+      feedback('error', String(reason));
+    } finally {
+      setReview(false);
+      setBusy(false);
+      setRefresh((value) => value + 1);
+    }
+  };
 
   // 只对当前选中的客户端执行操作。确认后由后端再次验证安装凭据。
   const changeInstallation = async (remove = false) => {
@@ -50,6 +85,7 @@ export function CliSettingsSection({ t, feedback, mcp }: Props) {
     setBusy(true);
     try {
       setSetup(await backend.cliSetup(target, remove ? 'uninstall' : update ? 'update' : 'install', mcp));
+      if (!mcp) setRefresh((value) => value + 1);
       feedback('success', t(remove ? 'cliUninstalledHint' : update ? 'cliUpdated' : 'cliInstalledHint'));
     } catch (reason) {
       // 确认期间可能有编辑器改写文件，刷新状态，避免继续展示可卸载按钮。
@@ -91,7 +127,7 @@ export function CliSettingsSection({ t, feedback, mcp }: Props) {
           <CustomSelect
             aria-label={t(mcp ? 'mcpClient' : 'cliSkill')}
             value={target}
-            disabled={busy || confirming}
+            disabled={busy || confirming || review}
             onChange={(value) => {
               if (value === target) return;
               setSetup(undefined);
@@ -106,16 +142,18 @@ export function CliSettingsSection({ t, feedback, mcp }: Props) {
           />
           <div className="section-row compact">
             {setup?.installed && (
-              <button className="secondary-button slim" type="button" disabled={busy || confirming}
+              <button className="secondary-button slim" type="button" disabled={busy || confirming || review}
                 onClick={() => void changeInstallation(true)}>
                 <Trash2 size={14} /> {t(mcp ? 'mcpRemove' : 'cliUninstall')}
               </button>
             )}
-            {mcp && setup?.conflict ? (
+            {managedCopy ? (
+              <span className="settings-helper-text">{t('skillManaged')}</span>
+            ) : mcp && setup?.conflict ? (
               <span className="settings-helper-text">{t('mcpUnmanaged')}</span>
             ) : (!setup?.installed || setup.outdated) && (
               <button className="secondary-button slim" type="button" onClick={() => void changeInstallation()}
-                disabled={busy || confirming || !setup || setup.conflict || !available}>
+                disabled={busy || confirming || review || !setup || setup.conflict || !available}>
                 {setup?.outdated ? <RefreshCw size={14} /> : <Download size={14} />}
                 {t(setup?.outdated ? 'cliUpdate' : 'cliInstall')}
               </button>
@@ -137,7 +175,46 @@ export function CliSettingsSection({ t, feedback, mcp }: Props) {
           </div>
         )}
         {mcp && setup?.outdated && !setup.installed && <p className="settings-helper-text">{t('mcpLegacy')}</p>}
-        {setup?.conflict && <p className="settings-helper-text">{t('cliConflict')}</p>}
+        {setup?.conflict && !managedCopy && <p className="settings-helper-text">{t('cliConflict')}</p>}
+        {!mcp && (
+          <>
+            <div className="section-row">
+              <strong>{t('skillStatus')}</strong>
+              <div className="section-row compact">
+                <button className="secondary-button slim" type="button" disabled={busy || confirming || review}
+                  onClick={() => setRefresh((value) => value + 1)}>
+                  <RefreshCw size={14} /> {t('skillCheck')}
+                </button>
+                {report?.revision && !review && (
+                  <button className="secondary-button slim" type="button" disabled={busy || confirming}
+                    onClick={() => setReview(true)}>{t('skillSync')}</button>
+                )}
+              </div>
+            </div>
+            <div className="skill-client-status" aria-live="polite">
+              {Object.entries(names).map(([key, name]) => {
+                const status = report?.clients[key];
+                return status && (
+                  <span key={key} data-status={status}>{name} <strong>{t(labels[status])}</strong></span>
+                );
+              })}
+            </div>
+            {report?.clients.ccSwitch === 'conflict' && <p className="settings-helper-text">{t('skillCcConflict')}</p>}
+            {review && report?.revision && (
+              <>
+                <p className="settings-helper-text" role="alert">
+                  {t('skillConfirm')} {report.targets.map((key) => names[key]).join(' · ')}
+                </p>
+                <div className="section-row compact">
+                  <button className="secondary-button slim" type="button" disabled={busy}
+                    onClick={() => setReview(false)}>{t('cancel')}</button>
+                  <button className="primary-button slim" type="button" disabled={busy}
+                    onClick={() => void syncCopies()}>{t('skillConfirmSync')}</button>
+                </div>
+              </>
+            )}
+          </>
+        )}
         <p className="settings-helper-text">{t(mcp ? 'mcpUsage' : 'cliUsage')}</p>
       </section>
       {!mcp && path && (

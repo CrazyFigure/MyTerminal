@@ -7,6 +7,7 @@ pub const HELP: &str = r#"app RESOURCE fields | get [ID] [field,...] | set [ID] 
   settings bridge sync local (no ID)
   connection tunnel shell preset profile favorite: also list [query] | add JSON | delete ID
   tunnel start|stop ID
+  skill get | sync  (CC Switch local copies; always requires desktop approval)
 JSON = one object or --stdin. Arrays replace. Writes follow the current CLI config policy.
 app bridge set '{"cliConfigAutoExecute":true}'  (desktop approval required to enable; false disables)
 app settings get themeMode,shellFontSize
@@ -26,6 +27,7 @@ fn invalid(msg: &str) -> AppError {
 fn fields(resource: &str) -> Result<&'static str, AppError> {
     Ok(match resource {
         "settings" => "uiLanguage themeMode updateChannel runtimeResourceRefreshIntervalSec runtimeResourceSource sshKeepaliveIntervalSec shellLatinFontFamily shellCjkFontFamily shellFontFamily shellFontSize shellLineHeight agentChatLatinFontFamily agentChatCjkFontFamily agentChatFontSize agentChatLineHeight agentChatAutoCompact agentChatCompactThreshold agentChatPasteBlockThreshold uiLatinFontFamily uiCjkFontFamily uiFontSize terminalBackground terminalForeground accentColor backgroundImage terminalBackgroundImageOpacity terminalBackgroundImageFit terminalRightClickBehavior terminalLineWrapMode terminalMatchSelection terminalCommandInputHighlight terminalCommandInputColor terminalCommandInputBold terminalGutterShowLineNumber terminalGutterShowTimestamp compactSidebar showCommandGhost localTerminalNotificationEnabled localTerminalNotificationOnlyWhenBackground connectionGroups connectionOrder quickCommands",
+        "skill" => "",
         "bridge" => "defaultTimeoutSec maxOutputBytes visibleExecution cliConfigAutoExecute",
         "sync" => "autoSyncEnabled autoSyncIntervalMinutes maxBackups",
         "local" => "shellPath defaultShellId",
@@ -59,6 +61,18 @@ impl Operation {
         let resource = parts.next().unwrap_or_default();
         let allowed = fields(resource)?;
         let verb = parts.next().unwrap_or_default();
+        if resource == "skill" {
+            if !matches!(verb, "get" | "sync") || args.len() != 2 {
+                return Err(invalid("app skill get | sync"));
+            }
+            return Ok(Self {
+                resource: resource.into(),
+                verb: verb.into(),
+                id: String::new(),
+                patch: json!({}),
+                selector: String::new(),
+            });
+        }
         let many = !singleton(resource);
         match verb {
             "get" | "fields" | "set" => {}
@@ -306,12 +320,12 @@ fn find<'a>(rows: &'a Value, id: &str) -> Result<&'a Value, AppError> {
 #[derive(Clone, Debug)]
 pub struct Pending {
     op: Operation,
-    digest: [u8; 32],
+    digest: String,
     pub(super) preview: String,
 }
 
-fn digest(doc: &Value) -> [u8; 32] {
-    Sha256::digest(doc.to_string().as_bytes()).into()
+fn digest(doc: &Value) -> String {
+    format!("{:x}", Sha256::digest(doc.to_string().as_bytes()))
 }
 
 impl Pending {
@@ -395,6 +409,14 @@ impl Pending {
         if !policy.cli_enabled {
             return Err(invalid("CLI disabled"));
         }
+        // 同步涉及其它应用的文件，必须人工批准，并按预览指纹再次核对。
+        if self.op.resource == "skill" {
+            if automatic {
+                return Err(invalid("desktop approval required"));
+            }
+            let report = commands::cli::cc_switch::run(&app, crypto, Some(&self.digest))?;
+            return Ok(json!(report.clients));
+        }
         let change = self.rebuild(load(&self.op, storage, crypto)?)?;
         let id = change.save(&app, &self.op).map_err(AppError::Validation)?;
         let _ = app.emit("cli-config-changed", &self.op.resource);
@@ -416,6 +438,33 @@ pub(super) fn handle(
     let args: Vec<String> =
         serde_json::from_str(body).map_err(|_| invalid("invalid app request"))?;
     let op = Operation::parse(&args)?;
+    if op.resource == "skill" {
+        let app = runtime
+            .app_handle
+            .lock()
+            .ok()
+            .and_then(|a| a.clone())
+            .ok_or_else(|| invalid("desktop unavailable"))?;
+        let report = commands::cli::cc_switch::run(&app, crypto, None)?;
+        if op.verb == "get" {
+            return Ok(json!(report.clients));
+        }
+        let digest = report
+            .revision
+            .ok_or_else(|| invalid("no verified CC Switch updates available"))?;
+        let preview = format!(
+            "同步 CC Switch 本地 Skill 和已启用副本：{}",
+            report.targets.join(", ")
+        );
+        return requests::submit_config(
+            runtime,
+            Pending {
+                op,
+                digest,
+                preview,
+            },
+        );
+    }
     if let Some(schema) = op.schema() {
         return Ok(schema);
     }

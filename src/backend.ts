@@ -132,6 +132,16 @@ export const backend = {
         installed: false, conflict: false, content: '',
       },
     ),
+  // 不传指纹只做检查。同步时后端重新核对预览，不接受前端传入文件名或正文。
+  skillStatus: (revision?: string) =>
+    call<{
+      clients: Record<string, 'current' | 'outdated' | 'conflict' | 'missing' | 'external' | 'copyOutdated'>;
+      targets: string[];
+      revision?: string | null;
+    }>('skill_status', { revision }, revision ? undefined : {
+      clients: { codex: 'missing', claude: 'missing', antigravity: 'missing', agents: 'missing' },
+      targets: [],
+    }),
   agentBridgeStatus: () => call<AgentBridgeStatus>('agent_bridge_status', undefined, mockAgentBridgeStatus),
   listAgentBridgeRequests: () => call<AgentBridgeRequest[]>('list_agent_bridge_requests', undefined, []),
   approveAgentBridgeRequest: (requestId: string, editedCommand?: string) =>
