@@ -9,6 +9,7 @@ use std::{
 
 pub const HELP: &str = r#"myterminal-cli (JSON output)
   status | bridge status
+  app --help  (desktop configuration)
   connections [list]
   session open --connection ID | --connection-name NAME
   session close --session SESSION_ID
@@ -34,7 +35,7 @@ fn invalid(reason: &str) -> AppError {
 }
 
 /// 限制标准输入和文件读取，超限时整次拒绝，绝不执行截断的脚本。
-fn read_text(reader: impl Read, limit: usize) -> Result<String, AppError> {
+pub fn read_text(reader: impl Read, limit: usize) -> Result<String, AppError> {
     let mut bytes = Vec::new();
     reader.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > limit {

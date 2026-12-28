@@ -55,6 +55,28 @@ fn run_cli() -> Result<i32, AppError> {
         run_mcp_stdio()?;
         return Ok(0);
     }
+    // 资源说明和参数校验无需启动桌面端，输出紧凑 JSON。
+    if args.first().is_some_and(|s| s == "app") {
+        use myterminal::agent_bridge::app;
+        let mut parts = args[1..].to_vec();
+        if parts.is_empty() || matches!(parts[0].as_str(), "help" | "--help" | "-h") {
+            println!("{}", app::HELP);
+            return Ok(0);
+        }
+        if matches!(parts.get(1).map(String::as_str), Some("add" | "set"))
+            && parts.last().is_some_and(|s| s == "--stdin")
+        {
+            parts.pop();
+            parts.push(input::read_text(io::stdin(), 65536)?.trim_start_matches('\u{feff}').into());
+        }
+        let op = app::Operation::parse(&parts)?;
+        let result = match op.schema() {
+            Some(value) => value,
+            None => discover_cli()?.post("/app", &json!(parts))?,
+        };
+        println!("{result}");
+        return Ok(0);
+    }
     if args.is_empty()
         || matches!(args[0].as_str(), "help" | "-h" | "--help")
         || args.get(1).is_some_and(|v| v == "--help")

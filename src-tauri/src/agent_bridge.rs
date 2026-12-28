@@ -29,6 +29,9 @@ use crate::{
     storage::StorageService,
 };
 
+// CLI 独立入口只开放字段级配置操作，写入交给桌面审批。
+pub mod app;
+
 // Agent 文件读写与递归传输作为独立子域维护；只读入口继续从 agent_bridge 根模块公开。
 mod files;
 pub use files::{list_agent_files, read_agent_file};
@@ -288,6 +291,7 @@ pub struct AgentFileTransferResult {
 
 #[derive(Debug, Clone)]
 pub enum AgentAction {
+    Configure(app::Pending),
     RunCommand(RunCommandRequest),
     FileWrite(FileWriteRequest),
     FileUpload(FileUploadRequest),

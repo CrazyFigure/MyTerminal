@@ -645,6 +645,10 @@ export default function App() {
       return;
     }
 
+    // 配置审批必须在桌面展开查看完整变更，避免通过摘要通知直接批准凭据复用。
+    if (request.kind === 'app_config') {
+      return;
+    }
     const machine = getAgentRequestMachineLabel(request, connections);
     const summary = getAgentRequestSummary(request);
     const body = t('agentRequestNotificationBody', { machine, summary });
@@ -821,6 +825,19 @@ export default function App() {
       void bootstrap();
     }
   }, [bootstrap, bootstrapped]);
+
+  // CLI 保存后只更新对应数据，保留会话、分屏和正在编辑的草稿。
+  useEffect(() => {
+    if (!isTauriRuntime() || !bootstrapped) return;
+    const subscription = import('@tauri-apps/api/event').then(({ listen }) =>
+      listen<string>('cli-config-changed', ({ payload }) => {
+        void useAppStore.getState().refreshCliConfig(payload).catch((error) => {
+          useAppStore.setState({ statusMessage: String(error) });
+        });
+      }),
+    );
+    return () => { void subscription.then((unlisten) => unlisten()); };
+  }, [bootstrapped]);
 
   useEffect(() => {
     if (!agentSidebarCollapsed) {

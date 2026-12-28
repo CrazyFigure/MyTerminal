@@ -1,3 +1,4 @@
+import { pruneSplitLayout } from '../../features/terminal/splitLayout';
 import { backend } from '../../backend';
 import {
   buildConnectionProfile,
@@ -172,41 +173,7 @@ export const createConnectionActions = (set: StoreSet, get: StoreGet): Connectio
       // 删除连接时同步清理人工排序，避免后续拖拽列表夹带无效 id。
       connectionOrder: get().settings.connectionOrder.filter((item) => item !== connectionId),
     });
-    set((state) => {
-      const removedSessionIds = state.sessions
-        .filter((item) => item.connectionId === connectionId)
-        .map((item) => item.id);
-      const nextSessions = state.sessions.filter((item) => item.connectionId !== connectionId);
-      const nextActiveSessionId = removedSessionIds.includes(state.activeSessionId ?? '')
-        ? nextSessions[0]?.id
-        : state.activeSessionId;
-      const nextActiveConnectionId = nextActiveSessionId
-        ? nextSessions.find((item) => item.id === nextActiveSessionId)?.connectionId
-        : state.activeConnectionId === connectionId
-          ? state.connections.find((item) => item.id !== connectionId)?.id
-          : state.activeConnectionId;
-      const deletedActiveConnection = state.activeConnectionId === connectionId;
-
-      const nextCommandBuffers = { ...state.commandBuffers };
-      const nextSuggestions = { ...state.suggestions };
-      removedSessionIds.forEach((sessionId) => {
-        delete nextCommandBuffers[sessionId];
-        delete nextSuggestions[sessionId];
-      });
-
-      return {
-        settings: nextSettings,
-        connections: state.connections.filter((item) => item.id !== connectionId),
-        sessions: nextSessions,
-        activeConnectionId: nextActiveConnectionId,
-        activeSessionId: nextActiveSessionId,
-        files: deletedActiveConnection ? [] : state.files,
-        currentRemotePath: deletedActiveConnection ? nextSessions.find((item) => item.id === nextActiveSessionId)?.cwd ?? '' : state.currentRemotePath,
-        commandBuffers: nextCommandBuffers,
-        suggestions: nextSuggestions,
-        statusMessage: statusText(state.settings, 'statusConnectionDeleted'),
-      };
-    });
+    applyDeletedConnection(set, connectionId, nextSettings);
   },
 
   duplicateConnection: async (connectionId, groupPath) => {
@@ -429,3 +396,44 @@ export const createConnectionActions = (set: StoreSet, get: StoreGet): Connectio
   },
 
 });
+
+
+// 桌面直接删除和 CLI 审批删除均已在后端关闭关联会话，前端仅清理对应标签和输入缓存。
+export const applyDeletedConnection = (set: StoreSet, connectionId: string, nextSettings: StoreState['settings']) => {
+  set((state) => {
+    const removedSessionIds = state.sessions
+      .filter((item) => item.connectionId === connectionId)
+      .map((item) => item.id);
+    const nextSessions = state.sessions.filter((item) => item.connectionId !== connectionId);
+    const nextActiveSessionId = removedSessionIds.includes(state.activeSessionId ?? '')
+      ? nextSessions[0]?.id
+      : state.activeSessionId;
+    const nextActiveConnectionId = nextActiveSessionId
+      ? nextSessions.find((item) => item.id === nextActiveSessionId)?.connectionId
+      : state.activeConnectionId === connectionId
+        ? state.connections.find((item) => item.id !== connectionId)?.id
+        : state.activeConnectionId;
+    const deletedActiveConnection = state.activeConnectionId === connectionId;
+
+    const nextCommandBuffers = { ...state.commandBuffers };
+    const nextSuggestions = { ...state.suggestions };
+    removedSessionIds.forEach((sessionId) => {
+      delete nextCommandBuffers[sessionId];
+      delete nextSuggestions[sessionId];
+    });
+
+    return {
+      settings: nextSettings,
+      connections: state.connections.filter((item) => item.id !== connectionId),
+      sessions: nextSessions,
+      splitLayout: pruneSplitLayout(state.splitLayout, new Set(nextSessions.map((item) => item.id))),
+      activeConnectionId: nextActiveConnectionId,
+      activeSessionId: nextActiveSessionId,
+      files: deletedActiveConnection ? [] : state.files,
+      currentRemotePath: deletedActiveConnection ? nextSessions.find((item) => item.id === nextActiveSessionId)?.cwd ?? '' : state.currentRemotePath,
+      commandBuffers: nextCommandBuffers,
+      suggestions: nextSuggestions,
+      statusMessage: statusText(state.settings, 'statusConnectionDeleted'),
+    };
+  });
+};

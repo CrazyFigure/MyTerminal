@@ -65,6 +65,7 @@ export type StoreState = {
   // 字体包状态只描述应用数据目录中的可选资源，不写入 AppSettings 或配置同步包。
   fontPackStatus: FontPackStatus | null;
   bootstrap: () => Promise<void>;
+  refreshCliConfig: (resource: string) => Promise<void>;
   setStatusMessage: (message: string) => void;
   clearConnectionTestResult: () => void;
   setActivePanel: (panel: WorkspacePanel) => void;

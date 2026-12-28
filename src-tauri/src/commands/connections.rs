@@ -37,7 +37,7 @@ fn validate_ssh_auth_fields(
     Ok(())
 }
 
-pub(super) fn validate_connection_profile(connection: &ConnectionProfile) -> Result<(), AppError> {
+pub(crate) fn validate_connection_profile(connection: &ConnectionProfile) -> Result<(), AppError> {
     // 连接配置会被前端、MCP/CLI 和历史数据共同使用；后端保存前必须做最终兜底校验。
     if connection.name.trim().is_empty() {
         return Err(AppError::Validation("connection name is required".into()));
@@ -126,7 +126,7 @@ pub(super) fn validate_connection_profile(connection: &ConnectionProfile) -> Res
     Ok(())
 }
 
-fn normalize_connection_protocol_fields(
+pub(crate) fn normalize_connection_protocol_fields(
     connection: &mut ConnectionProfile,
 ) -> Result<(), AppError> {
     // 规范化必须在后端完成，避免 CLI、MCP 或手工 IPC 绕过前端后把 RDP 与 SSH 专属字段混存。

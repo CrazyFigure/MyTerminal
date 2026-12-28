@@ -194,7 +194,7 @@ fn ensure_connection_exists(
         .ok_or_else(|| AppError::NotFound(format!("connection {connection_id} not found")))
 }
 
-fn validate_tunnel_fields(tunnel: &TunnelRecord) -> Result<(), AppError> {
+pub(crate) fn validate_tunnel_fields(tunnel: &TunnelRecord) -> Result<(), AppError> {
     // 隧道端点必须在保存前完整可识别；实际端口占用和 SSH 可达性留到启动监听时判断。
     if tunnel.connection_id.trim().is_empty() {
         return Err(AppError::Validation("tunnel connection is required".into()));

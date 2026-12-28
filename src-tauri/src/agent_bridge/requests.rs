@@ -219,6 +219,22 @@ fn transfer_request_preview(action: &str, paths: &[String]) -> String {
     lines.join("\n")
 }
 
+/// 应用变更始终人工批准，禁止套用远端命令自动执行策略。
+pub(super) fn submit_config(
+    runtime: &AgentBridgeRuntime,
+    pending: app::Pending,
+) -> Result<Value, AppError> {
+    let session = AgentSession {
+        id: String::new(),
+        connection_id: "MyTerminal".into(),
+        title: "MyTerminal".into(),
+        cwd: String::new(),
+        opened_at: now_rfc3339(),
+    };
+    let id = enqueue_request(runtime, AgentAction::Configure(pending), &session, None)?;
+    wait_for_request_result(runtime, &id)
+}
+
 fn enqueue_request(
     runtime: &AgentBridgeRuntime,
     action: AgentAction,
@@ -227,6 +243,13 @@ fn enqueue_request(
 ) -> Result<String, AppError> {
     let now = now_rfc3339();
     let (kind, command, path, new_path, preview) = match &action {
+        AgentAction::Configure(pending) => (
+            "app_config".into(),
+            None,
+            Some(pending.label()),
+            None,
+            Some(pending.preview.clone()),
+        ),
         AgentAction::RunCommand(payload) => (
             "run_command".to_string(),
             Some(payload.command.clone()),
@@ -371,6 +394,9 @@ fn session_for_action(
     action: &AgentAction,
 ) -> Result<AgentSession, AppError> {
     let session_id = match action {
+        AgentAction::Configure(_) => {
+            return Err(AppError::Validation("desktop approval required".into()))
+        }
         AgentAction::RunCommand(payload) => &payload.session_id,
         AgentAction::FileWrite(payload) => &payload.session_id,
         AgentAction::FileUpload(payload) => &payload.session_id,
@@ -390,6 +416,7 @@ fn execute_action(
     action: &AgentAction,
 ) -> Result<Value, AppError> {
     match action {
+        AgentAction::Configure(pending) => pending.execute(runtime, storage, crypto),
         AgentAction::RunCommand(payload) => serde_json::to_value(run_agent_command(
             runtime, storage, crypto, settings, payload,
         )?)

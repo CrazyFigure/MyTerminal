@@ -131,12 +131,20 @@ src-tauri/src/
 
 正式版启动后在后台检查一次各预设客户端的 Skill 和 MCP，使用随应用分发的内容更新已验证、未被修改且确实过期的项目。未安装的目标不会被创建，无凭据的旧版配置仍需手动确认。开发模式、调试构建和非正式应用标识均跳过自动检查。新安装的开发版凭据与正式版隔离，即使共享本机密钥也不能互相更新或卸载。此流程不切换 CLI、MCP 开关，也不更改执行审批策略。
 
-在 **设置 > CLI** 管理命令行和 Skill。新安装与升级时缺少 CLI 配置均默认开启，已保存的 MCP 状态保持不变。两个开关独立生效，共用审批策略。任一入口开启时监听本机端口，两个入口都关闭时停止服务。远程操作需要保持 MyTerminal 运行。CLI 默认连接最后启动的健康实例。指定 `MYTERMINAL_DATA_DIR` 可固定实例，显式设置 `MYTERMINAL_BRIDGE_SELECTION=latest` 时仍优先按启动顺序选择。
+在 **设置 > CLI** 管理命令行和 Skill。新安装与升级时缺少 CLI 配置均默认开启，已保存的 MCP 状态保持不变。两个开关独立生效，远程操作共用审批策略。任一入口开启时监听本机端口，两个入口都关闭时停止服务。远程操作需要保持 MyTerminal 运行。CLI 默认连接最后启动的健康实例。指定 `MYTERMINAL_DATA_DIR` 可固定实例，显式设置 `MYTERMINAL_BRIDGE_SELECTION=latest` 时仍优先按启动顺序选择。
 
 - 设置页可复制命令或安装 [MyTerminal Skill](./skills/myterminal/SKILL.md) 到 Codex、Claude Code、Antigravity（`~/.gemini/config/skills`）或通用的 `~/.agents/skills`。安装只创建新文件，将路径替换为随应用分发的 CLI 绝对路径，不修改 PATH。检测到模板或 CLI 路径变更时，可更新已验证且未修改的 Skill。已有同名文件无法确认归属时可复制内容自行合并。卸载只移除由当前 MyTerminal 安装且文件身份、路径和正文均通过校验的 Skill，以及安装时创建且仍为空的目录。手动复制、旧版无安装记录或已修改的文件均保留。
 - 运行 `myterminal-cli --help` 查看参数。先用 `connections list` 核对连接，再用 `exec --session ID --file script.sh` 或 `exec --session ID --stdin` 发送 UTF-8 脚本。脚本去除 UTF-8 BOM，CRLF 转为 LF，输入上限 96 KiB。更大的脚本应先上传。短命令可写作 `exec --session ID -- 'uname -a'`，分隔符之后全部是远端命令。
 - 文件和管道输入的脚本、长命令、多行命令经原有审批后使用 SSH exec。超过 24 KiB 时通过 SSH 通道分块发送，远端需要 sh、cat 和 wc，核对字节数后才执行。文本写入 `file write` 也支持 `--file` 和 `--stdin`，保留原始换行和 BOM，最大 4 MiB。
 - 命令结果为 JSON。进程退出码 0 表示成功，1 表示参数、连接或审批错误，2 表示远程命令失败，3 表示超时。远端退出码见 `exitCode`，输出截断见 `truncated`。
+
+### CLI 应用管理
+
+- `myterminal-cli app --help` 和 `app settings fields` 离线可查。其余命令通过已鉴权的 CLI 入口 `POST /app` 访问当前实例，MCP 工具清单保持不变。多实例写入建议用 `MYTERMINAL_DATA_DIR` 固定目标。
+- `settings` 管理界面、终端、资源、AI 对话偏好和分组，`local` 管理默认终端，`bridge` 管理执行超时、输出上限和可见执行，`sync` 管理同步计划和备份数量。用 `get 字段1,字段2` 获取部分字段，`set --stdin` 从 UTF-8 标准输入读取单个 JSON 对象（上限 64 KiB），只合并指定字段，数组整体替换。
+- `connection`、`tunnel`、`shell`、`preset`、`profile`、`favorite` 支持 `list [关键词]`、`get ID [字段]`、`add JSON`、`set ID JSON` 和 `delete ID`。隧道另支持 `start ID`、`stop ID`。命令正文、参数、备注、图标和背景图等不回读，搜索只匹配公开字段。
+- 连接的 `credentialFrom` 复制已有连接的主机认证信息，`jumpVia` 按 SSH 连接 ID 数组设置跳板，`proxyFrom` 按 ID 复制代理，传 null 清除。复制后各自独立。新凭据只能在桌面填写。不要在备注、命令或普通字段中放入密码。
+- 每次修改均进入桌面审批，不使用 SSH 自动执行策略。批准前核对源和目标，尤其是主机、代理、监听地址和本地启动命令。审批期间对应配置变化时须重新请求。写入复用桌面命令，`cli-config-changed` 仅通知资源名，前端按需刷新。CLI 不提供修改授权策略、导出凭据或读取系统剪贴板的接口。
 
 ## MCP Bridge 接入
 

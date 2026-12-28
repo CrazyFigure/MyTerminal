@@ -4,9 +4,11 @@ import { translateUpdateInstallError } from '../../app/updates';
 import { normalizeLoadedConnection } from '../../domain/connections/model';
 import type { AppSettings, FontPackStatus } from '../../types';
 import type { StoreGet, StoreSet, StoreState } from './contracts';
+import { applyDeletedConnection } from './connectionActions';
 import { statusText } from './status';
 
 type SettingsActionKeys =
+  | 'refreshCliConfig'
   | 'updateSettings'
   | 'persistSettings'
   | 'testWebdavConnection'
@@ -74,6 +76,36 @@ export const createSettingsActions = (set: StoreSet, get: StoreGet): SettingsAct
     return pending;
   };
   return {
+    // 按实际变更范围刷新。连接变动也会停止或清理其隧道。
+    refreshCliConfig: async (resource) => {
+      if (resource === 'tunnel') {
+        set({ tunnels: await backend.listTunnels() });
+      } else if (resource === 'favorite') {
+        set({ favoriteCommands: await backend.loadFavoriteCommands() });
+      } else if (['local', 'shell', 'preset', 'profile'].includes(resource)) {
+        set({ localTerminals: await backend.loadLocalTerminals() });
+      } else if (resource === 'connection') {
+        const { connections, tunnels } = await backend.bootstrap();
+        const remaining = new Set(connections.map((item) => item.id));
+        for (const { id } of get().connections) {
+          if (!remaining.has(id)) {
+            const { settings } = get();
+            applyDeletedConnection(set, id, {
+              ...settings,
+              connectionOrder: settings.connectionOrder.filter((item) => item !== id),
+            });
+          }
+        }
+        set({ connections: connections.map(normalizeLoadedConnection), tunnels });
+      } else {
+        const pending = settingsSaveQueue.catch(() => undefined).then(async () => {
+          const { settings } = await backend.bootstrap();
+          set({ settings });
+        });
+        settingsSaveQueue = pending;
+        await pending;
+      }
+    },
     updateSettings: (updater) => set((state) => ({ settings: updater(state.settings) })),
 
     persistSettings: async (settingsDraft) => {
