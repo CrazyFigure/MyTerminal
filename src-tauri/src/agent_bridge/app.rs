@@ -7,7 +7,10 @@ pub const HELP: &str = r#"app RESOURCE fields | get [ID] [field,...] | set [ID] 
   settings bridge sync local (no ID)
   connection tunnel shell preset profile favorite: also list [query] | add JSON | delete ID
   tunnel start|stop ID
-  skill get | sync  (CC Switch local copies; always requires desktop approval)
+  skill get   (inspect Skill status by client)
+  skill sync  (retry CC Switch Skill sync; requires desktop approval)
+  CLI ships with the app. Release startup refreshes verified Skills and MCP configurations,
+  including CC Switch. Restart running MCP clients to load the new version.
 JSON = one object or --stdin. Arrays replace. Writes follow the current CLI config policy.
 app bridge set '{"cliConfigAutoExecute":true}'  (desktop approval required to enable; false disables)
 app settings get themeMode,shellFontSize

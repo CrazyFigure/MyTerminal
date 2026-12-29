@@ -4,6 +4,7 @@ use crate::{
     agent_bridge::resolve_durable_mcp_cli_executable, crypto::CryptoService, error::AppError,
     state::AppState,
 };
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::{json, value::RawValue, Value};
 use sha2::{Digest, Sha256};
@@ -28,6 +29,7 @@ pub struct McpSetup {
     outdated: bool,
     conflict: bool,
     available: bool,
+    managed_copy: bool,
     content: String,
 }
 
@@ -240,7 +242,7 @@ fn save(path: &Path, original: Option<&str>, next: &str) -> Result<(), AppError>
 }
 
 /// 旧版复制的配置没有归属凭据。仅接受模板完全一致且位于当前运行时目录的指纹文件。
-/// 匹配后也只能由用户点击更新，不能直接删除或覆盖自定义参数。
+/// 直接安装仍需手动迁移。CC Switch 还须核对主记录及启用范围。
 fn legacy_matches(current: &Value, desired: &Value, cli: &Path) -> bool {
     let Some(dir) = cli.parent() else {
         return false;
@@ -289,6 +291,15 @@ fn legacy_matches(current: &Value, desired: &Value, cli: &Path) -> bool {
         && format!("{:x}", digest.finalize()) == hash
 }
 
+/// 直接安装与 CC Switch 共享启动参数，第三方副本不写入卸载凭据。
+fn server_template(cli: Option<&Path>, data: &Path, codex: bool) -> Value {
+    let mut desired = json!({"command":cli,"args":["mcp","--stdio"],"env":{"MYTERMINAL_DATA_DIR":data,"MYTERMINAL_BRIDGE_SELECTION":"latest"}});
+    if !codex {
+        desired["type"] = json!("stdio");
+    }
+    desired
+}
+
 fn setup(
     path: &Path,
     cli: Option<&Path>,
@@ -297,10 +308,7 @@ fn setup(
     crypto: &CryptoService,
 ) -> Result<McpSetup, AppError> {
     let codex = path.extension().is_some_and(|v| v == "toml");
-    let mut desired = json!({"command":cli,"args":["mcp","--stdio"],"env":{"MYTERMINAL_DATA_DIR":data,"MYTERMINAL_BRIDGE_SELECTION":"latest"}});
-    if !codex {
-        desired["type"] = json!("stdio");
-    }
+    let mut desired = server_template(cli, data, codex);
     let content = if cli.is_none() {
         String::new()
     } else if codex {
@@ -400,6 +408,7 @@ fn setup(
         outdated,
         conflict,
         available: cli.is_some(),
+        managed_copy: false,
         content,
     })
 }
@@ -417,8 +426,136 @@ pub(super) fn refresh(
     Ok(())
 }
 
+/// 仅接受本实例的标准服务，旧命令须通过运行时目录和文件摘要校验。
+/// 查询列与客户端路径对应，Gemini CLI 与 Antigravity 分开处理。
+fn cc_paths(
+    db: &Connection,
+    home: &Path,
+    desired: &Value,
+    cli: &Path,
+    write: bool,
+) -> Result<Vec<PathBuf>, AppError> {
+    let row = db
+        .query_row(
+            "SELECT server_config, enabled_codex, enabled_claude, enabled_agy, enabled_gemini
+         FROM mcp_servers WHERE id='myterminal' AND length(server_config)<=65536",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    [r.get::<_, bool>(1)?, r.get(2)?, r.get(3)?, r.get(4)?],
+                ))
+            },
+        )
+        .optional()
+        .map_err(|_| invalid())?;
+    let Some((raw, enabled)) = row else {
+        return Ok(Vec::new());
+    };
+    let current: Value = serde_json::from_str(&raw).map_err(|_| invalid())?;
+    if current != *desired {
+        if !legacy_matches(&current, desired, cli) {
+            return Err(invalid());
+        }
+        if write {
+            let changed = db.execute("UPDATE mcp_servers SET server_config=?1 WHERE id='myterminal' AND server_config=?2",
+                [desired.to_string(), raw]).map_err(|_| invalid())?;
+            if changed != 1 {
+                return Err(invalid());
+            }
+        }
+    }
+    let paths = [
+        config_path(home, SkillTarget::Codex)?,
+        config_path(home, SkillTarget::Claude)?,
+        config_path(home, SkillTarget::Antigravity)?,
+        home.join(".gemini/settings.json"),
+    ];
+    Ok(paths
+        .into_iter()
+        .zip(enabled)
+        .filter_map(|(path, on)| on.then_some(path))
+        .collect())
+}
+
+/// 保留客户端写入的开关和超时，不接管直接安装或自定义参数。
+fn cc_copy(path: &Path, desired: &Value, cli: &Path, write: bool) -> Result<bool, AppError> {
+    let Some(text) = read_config(path)? else {
+        return Ok(false);
+    };
+    let codex = path.extension().is_some_and(|v| v == "toml");
+    let (config, Some(mut entry)) = Config::parse(text.trim_start_matches('\u{feff}'), codex)?
+    else {
+        return Ok(false);
+    };
+    let mut normalized = entry.clone();
+    let server = normalized.as_object_mut().ok_or_else(invalid)?;
+    server.entry("type").or_insert_with(|| json!("stdio"));
+    for key in ["disabled", "enabled"] {
+        if server.get(key).is_some_and(Value::is_boolean) {
+            server.remove(key);
+        }
+    }
+    if path.ends_with("settings.json") && server.get("timeout").is_some_and(Value::is_u64) {
+        server.remove("timeout");
+    }
+    if normalized == *desired {
+        return Ok(true);
+    }
+    // 上次写入中断或文件被占用时，副本可能落后主记录多个版本。
+    if !legacy_matches(&normalized, desired, cli) {
+        return Ok(false);
+    }
+    if write {
+        entry["command"] = desired["command"].clone();
+        let mut next = config.render(Some(entry.clone()))?;
+        if Config::parse(&next, codex)?.1 != Some(entry) {
+            return Err(invalid());
+        }
+        if text.starts_with('\u{feff}') {
+            next.insert(0, '\u{feff}');
+        }
+        save(path, Some(&text), &next)?;
+    }
+    Ok(true)
+}
+
+/// 主记录先提交，避免 CC Switch 下次分发时回退。单个客户端失败可在下次启动重试。
+pub(super) fn refresh_cc(home: &Path, cli: &Path, data: &Path) -> Result<(), AppError> {
+    let Some(mut db) = super::cc_switch::database(home, true)? else {
+        return Ok(());
+    };
+    let desired = server_template(Some(cli), data, false);
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_| invalid())?;
+    let paths = cc_paths(&tx, home, &desired, cli, true)?;
+    tx.commit().map_err(|_| invalid())?;
+    for path in paths {
+        if cc_copy(&path, &desired, cli, true).is_err() {
+            eprintln!("Skipping CC Switch MCP client");
+        }
+    }
+    Ok(())
+}
+
+/// 设置页只展示已核验的副本，避免把它误报为可接管的旧安装。
+fn managed_copy(home: &Path, path: &Path, cli: &Path, data: &Path) -> Result<bool, AppError> {
+    let Some(db) = super::cc_switch::database(home, false)? else {
+        return Ok(false);
+    };
+    let desired = server_template(Some(cli), data, false);
+    if !cc_paths(&db, home, &desired, cli, false)?
+        .iter()
+        .any(|p| p == path)
+    {
+        return Ok(false);
+    }
+    cc_copy(path, &desired, cli, false)
+}
+
 /// 只返回 MyTerminal 的示例和状态，不将其他 MCP 服务或客户端密钥传给前端。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mcp_setup(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
@@ -428,20 +565,94 @@ pub fn mcp_setup(
     let _guard = super::SETUP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
     let path = config_path(&home, target)?;
-    setup(
-        &path,
-        resolve_durable_mcp_cli_executable().as_deref(),
-        state.storage.data_dir_path(),
-        action,
-        &state.crypto,
-    )
-    .map_err(String::from)
+    let runtime = resolve_durable_mcp_cli_executable();
+    let data = state.storage.data_dir_path();
+    let mut result =
+        setup(&path, runtime.as_deref(), data, action, &state.crypto).map_err(String::from)?;
+    if !result.installed && (result.outdated || result.conflict) {
+        result.managed_copy = runtime
+            .as_deref()
+            .is_some_and(|cli| managed_copy(&home, &path, cli, data).unwrap_or(false));
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use SkillAction::*;
+
+    #[test]
+    fn cc_refresh_preserves_client_options_and_retries_stale_copies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        for dir in [".cc-switch", ".gemini/config", "mcp-runtime"] {
+            fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        let runtime = |bytes: &[u8]| {
+            let file = home.join("mcp-runtime").join(format!(
+                "myterminal-cli-{:x}{}",
+                Sha256::digest(bytes),
+                std::env::consts::EXE_SUFFIX
+            ));
+            fs::write(&file, bytes).unwrap();
+            file
+        };
+        let old = runtime(b"old");
+        let new = runtime(b"new");
+        let db = Connection::open(home.join(".cc-switch/cc-switch.db")).unwrap();
+        db.execute_batch("CREATE TABLE mcp_servers(id TEXT PRIMARY KEY,server_config TEXT,enabled_codex INTEGER,enabled_claude INTEGER,enabled_agy INTEGER,enabled_gemini INTEGER)").unwrap();
+        let original = server_template(Some(&old), home, false);
+        db.execute(
+            "INSERT INTO mcp_servers VALUES('myterminal',?1,0,0,0,1)",
+            [original.to_string()],
+        )
+        .unwrap();
+        let agy = home.join(".gemini/config/mcp_config.json");
+        let gemini = home.join(".gemini/settings.json");
+        let mut copy = json!({"mcpServers":{"myterminal":original,"other":{"command":"keep"}}});
+        copy["mcpServers"][NAME]["disabled"] = json!(true);
+        fs::write(&agy, copy.to_string()).unwrap();
+        let entry = copy["mcpServers"][NAME].as_object_mut().unwrap();
+        entry.remove("type");
+        entry.remove("disabled");
+        entry.insert("timeout".into(), json!(60000));
+        fs::write(&gemini, copy.to_string()).unwrap();
+        let refresh = || refresh_cc(home, &new, home);
+        let read = |path: &Path| {
+            serde_json::from_str::<Value>(&fs::read_to_string(path).unwrap()).unwrap()
+        };
+        // 文件指纹不符或实例不同时，主记录及客户端都不改。
+        assert!(refresh_cc(home, &new, &home.join("other")).is_err());
+        fs::write(&old, b"bad").unwrap();
+        assert!(refresh().is_err());
+        assert_eq!(read(&gemini), copy);
+        fs::write(&old, b"old").unwrap();
+        refresh().unwrap();
+        let raw: String = db
+            .query_row("SELECT server_config FROM mcp_servers", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw).unwrap(),
+            server_template(Some(&new), home, false)
+        );
+        copy["mcpServers"][NAME]["command"] = json!(new);
+        assert_eq!(read(&gemini), copy);
+        assert_eq!(read(&agy)["mcpServers"][NAME]["command"], json!(old));
+        assert!(!managed_copy(home, &agy, &new, home).unwrap());
+        db.execute("UPDATE mcp_servers SET enabled_agy=1", [])
+            .unwrap();
+        refresh().unwrap();
+        assert!(managed_copy(home, &agy, &new, home).unwrap());
+        let updated = read(&agy);
+        assert_eq!(updated["mcpServers"][NAME]["disabled"], true);
+        assert_eq!(updated["mcpServers"][NAME]["command"], json!(new));
+        let custom = updated.to_string().replace("--stdio", "--custom");
+        fs::write(&agy, &custom).unwrap();
+        refresh().unwrap();
+        assert_eq!(fs::read_to_string(&agy).unwrap(), custom);
+        assert!(!managed_copy(home, &agy, &new, home).unwrap());
+    }
 
     #[test]
     fn manages_only_verified_entries_across_clients() {

@@ -39,7 +39,7 @@ export function CliSettingsSection({ t, feedback, mcp }: Props) {
   const [report, setReport] = useState<Report>();
   const [review, setReview] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const managedCopy = !mcp && ['external', 'copyOutdated'].includes(report?.clients[target] ?? '');
+  const managedCopy = mcp ? setup?.managedCopy : ['external', 'copyOutdated'].includes(report?.clients[target] ?? '');
   useEffect(() => {
     let current = true;
     setError('');
@@ -174,7 +174,7 @@ export function CliSettingsSection({ t, feedback, mcp }: Props) {
             </button>
           </div>
         )}
-        {mcp && setup?.outdated && !setup.installed && <p className="settings-helper-text">{t('mcpLegacy')}</p>}
+        {mcp && !managedCopy && setup?.outdated && !setup.installed && <p className="settings-helper-text">{t('mcpLegacy')}</p>}
         {setup?.conflict && !managedCopy && <p className="settings-helper-text">{t('cliConflict')}</p>}
         {!mcp && (
           <>

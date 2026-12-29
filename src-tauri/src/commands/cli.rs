@@ -118,6 +118,16 @@ fn refresh_clients(
             }
         }
     }
+    // 先让直接安装按原凭据更新，再独立处理 CC Switch 的本地来源和副本。
+    let _guard = SETUP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if cc_switch::refresh_skill(home, &cli.to_string_lossy(), crypto).is_err() {
+        eprintln!("Skipping CC Switch Skill refresh");
+    }
+    if let Some(runtime) = runtime {
+        if mcp::refresh_cc(home, runtime, data).is_err() {
+            eprintln!("Skipping CC Switch MCP refresh");
+        }
+    }
 }
 
 #[derive(Serialize)]

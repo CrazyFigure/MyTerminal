@@ -122,7 +122,7 @@ export const backend = {
   removeFontPack: () => call<FontPackStatus>('remove_font_pack', undefined, mockFontPackStatus),
   // 浏览器预览只展示示例，不模拟实际安装成功。
   cliSetup: (target: 'codex' | 'claude' | 'antigravity' | 'agents', action: 'inspect' | 'install' | 'update' | 'uninstall' = 'inspect', mcp = false) =>
-    call<{ executable?: string | null; available?: boolean; path: string; installed: boolean; outdated: boolean; conflict: boolean; content: string }>(
+    call<{ executable?: string | null; available?: boolean; managedCopy?: boolean; path: string; installed: boolean; outdated: boolean; conflict: boolean; content: string }>(
       mcp ? 'mcp_setup' : 'cli_setup', { target, action }, action !== 'inspect' ? undefined : {
         executable: 'C:/Program Files/MyTerminal/myterminal-cli.exe',
         path: mcp

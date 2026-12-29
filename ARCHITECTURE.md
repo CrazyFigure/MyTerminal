@@ -140,8 +140,8 @@ src-tauri/src/
 
 ### Skill 状态和 CC Switch 同步
 
-- 设置页和 `myterminal-cli app skill get` 分别检查每个客户端。正式版启动时只自动更新可验证的直接安装。CC Switch 本地副本不继承 MyTerminal 的卸载权限。
-- 手动选择「同步 CC Switch」或执行 `myterminal-cli app skill sync`，确认后更新默认目录 `~/.cc-switch` 下的本地 myterminal 单文件 Skill、描述和内容摘要。仅同步已启用且与主文件完全一致的 Codex、Claude Code 和 Antigravity 副本。跳过缺失、独立安装、修改过和链接形式的副本。CLI 发起的同步始终需要桌面批准。
+- 设置页和 `myterminal-cli app skill get` 分别检查每个客户端。CLI 随应用分发。正式版启动时自动更新可验证的直接安装和 CC Switch 本地 Skill，写入前重新校验预览指纹。CC Switch 本地副本不继承 MyTerminal 的卸载权限。
+- 需要重试时手动选择「同步 CC Switch」或执行 `myterminal-cli app skill sync`，确认后更新默认目录 `~/.cc-switch` 下的本地 myterminal 单文件 Skill、描述和内容摘要。仅同步已启用且与主文件完全一致的 Codex、Claude Code 和 Antigravity 副本。跳过缺失、独立安装、修改过和链接形式的副本。CLI 发起的同步始终需要桌面批准。
 - 主文件必须匹配已知模板及数据库摘要。更改 Skill 模板时在 `commands/cli/cc_switch.rs` 保留上一版 LF 模板摘要，以便核对旧版本。开发版不能写 CC Switch 数据。
 
 ### CLI 应用管理
@@ -153,6 +153,8 @@ src-tauri/src/
 - 应用修改默认逐次审批。在「设置 > 执行」开启「CLI 自动修改应用配置」并保存后，新的配置写入、删除、凭据复用和隧道操作可免审批。此权限独立于 SSH 自动执行和连接白名单，用 `app bridge get cliConfigAutoExecute` 查询，用 `app bridge set '{"cliConfigAutoExecute":true}'` 申请开启。按修改前的策略审批，开启须在桌面批准，开启后可传 false 直接关闭。批准前核对源和目标，尤其是主机、代理、监听地址和本地启动命令。审批期间对应配置变化时须重新请求。写入复用桌面命令，`cli-config-changed` 仅通知资源名，前端按需刷新。CLI 不提供修改 SSH 授权策略、导出凭据或读取系统剪贴板的接口。
 
 ## MCP Bridge 接入
+
+正式版启动时还会检查默认 CC Switch 数据库的 myterminal MCP 服务。仅更新当前数据目录的标准模板，旧程序必须通过运行时指纹校验。主记录先更新，再独立检查已启用的 Codex、Claude Code、Antigravity 和 Gemini CLI 副本，保留客户端开关和 Gemini 超时，不附加卸载凭据。已运行的 MCP 进程在客户端重启后切换版本。
 
 设置页可为 Codex（`~/.codex/config.toml`）、Claude Code（`~/.claude.json`）和 Antigravity（`~/.gemini/config/mcp_config.json`）安装、更新或移除用户级 MCP 配置。直接安装时在 `myterminal` 服务的环境变量中写入本机生成的归属凭据。更新和移除前校验配置路径与服务内容，无凭据的旧配置仅在完整匹配模板且通过运行时目录和文件指纹校验后允许手动更新，更新前禁止删除。Antigravity 省略默认的 stdio 类型或切换启用状态不影响归属校验，更新时保留启停状态。自定义配置或凭据失效时保留原项。其他客户端仍可复制 JSON 手动配置。
 

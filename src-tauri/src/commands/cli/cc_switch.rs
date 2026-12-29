@@ -1,5 +1,5 @@
 //! CC Switch 的本地 Skill 主文件和客户端副本独立于 MyTerminal 的安装记录。
-//! 只在用户明确确认时更新已核验的副本，不生成归属凭据，不接管卸载权。
+//! 正式版启动或用户手动确认后更新已核验的副本，不生成归属凭据，不接管卸载权。
 use super::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
@@ -54,11 +54,13 @@ fn known(text: &str, exe: &str, latest: &str) -> bool {
         return true;
     }
     let original = normalized.replace(&format!("`{exe}`"), "`myterminal-cli`");
-    // v1.1.5 和 v1.1.6 随包模板的 LF 摘要。后续仅在模板变更时追加旧版。
+    // v1.1.5 至 v1.1.8 随包模板的 LF 摘要。后续仅在模板变更时追加旧版。
     matches!(
         format!("{:x}", Sha256::digest(original.as_bytes())).as_str(),
         "65c0a3431821069139b1e13f1e52627ab3ac8187e911c1e734c8b5cdf891a0ef"
             | "4dd52fca3161ac64b2e7dd69726d44470cda9d9513851f0d2c7e422972399708"
+            | "6d54ace596ae0e0ac3d229e5f8eb692bd6a80ef10aa554d9056fdf8518b39c6f"
+            | "6539459dcb62b10c33f1e595befcc44e60ada39d7ec0deca25cba834163ce17f"
     )
 }
 
@@ -112,6 +114,32 @@ fn db_error(_: rusqlite::Error) -> AppError {
     refused()
 }
 
+/// 两类同步都只打开已存在的默认数据库，不创建或迁移 CC Switch 数据。
+pub(super) fn database(home: &Path, write: bool) -> Result<Option<Connection>, AppError> {
+    let root = home.join(".cc-switch");
+    let db = root.join("cc-switch.db");
+    if !db.try_exists()? {
+        return Ok(None);
+    }
+    ownership::directory_id(&root)?;
+    let meta = fs::symlink_metadata(&db)?;
+    if ownership::linked(&meta) || !meta.is_file() {
+        return Err(refused());
+    }
+    ownership::identity(&File::open(&db)?)?;
+    let flags = if write {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let conn = Connection::open_with_flags(&db, flags).map_err(db_error)?;
+    conn.busy_timeout(std::time::Duration::from_millis(900))
+        .map_err(db_error)?;
+    conn.execute_batch("PRAGMA trusted_schema=OFF")
+        .map_err(db_error)?;
+    Ok(Some(conn))
+}
+
 /// 只读取本地 myterminal 记录，不导入其他仓库、客户端或账户配置。
 fn inspect_cc(
     home: &Path,
@@ -120,31 +148,14 @@ fn inspect_cc(
     confirm: Option<&str>,
     production: bool,
 ) -> Result<(), AppError> {
-    let root = home.join(".cc-switch");
-    let db = root.join("cc-switch.db");
-    if !db.try_exists()? {
-        return Ok(());
-    }
-    ownership::directory_id(&root)?;
-    let meta = fs::symlink_metadata(&db)?;
-    if ownership::linked(&meta) || !meta.is_file() {
-        return Err(refused());
-    }
-    ownership::identity(&File::open(&db)?)?;
     let write = confirm.is_some();
     if write && !production {
         return Err(refused());
     }
-    let flags = if write {
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-    } else {
-        OpenFlags::SQLITE_OPEN_READ_ONLY
+    let Some(mut conn) = database(home, write)? else {
+        return Ok(());
     };
-    let mut conn = Connection::open_with_flags(&db, flags).map_err(db_error)?;
-    conn.busy_timeout(std::time::Duration::from_millis(900))
-        .map_err(db_error)?;
-    conn.execute_batch("PRAGMA trusted_schema=OFF")
-        .map_err(db_error)?;
+    let root = home.join(".cc-switch");
     let tx = conn
         .transaction_with_behavior(if write {
             TransactionBehavior::Immediate
@@ -289,6 +300,18 @@ fn scan(
     }
 }
 
+/// 仅由正式版启动任务调用。写入前再次核验预览，避免覆盖扫描期间的改动。
+pub(super) fn refresh_skill(
+    home: &Path,
+    exe: &str,
+    crypto: &CryptoService,
+) -> Result<(), AppError> {
+    if let Some(revision) = scan(home, exe, crypto, None, true)?.revision {
+        scan(home, exe, crypto, Some(&revision), true)?;
+    }
+    Ok(())
+}
+
 /// 桌面和 CLI 使用同一预览。确认时仅接受预览指纹，路径、模板和启用列表全部重新读取。
 pub(crate) fn run(
     app: &tauri::AppHandle,
@@ -346,6 +369,30 @@ mod tests {
             description TEXT,content_hash TEXT,updated_at INTEGER,enabled_codex INTEGER,enabled_claude INTEGER,enabled_agy INTEGER)").unwrap();
         db.execute("INSERT INTO skills VALUES('local:myterminal','myterminal','myterminal',NULL,NULL,'old',?1,0,0,1,1)",[content_hash(&old)]).unwrap();
         (dir, key, db, old)
+    }
+
+    #[test]
+    fn startup_refresh_is_idempotent_and_preserves_custom_skills() {
+        let (dir, key, db, _) = fixture();
+        let home = dir.path();
+        let custom = home.join(".claude/skills/myterminal/SKILL.md");
+        fs::write(&custom, "custom").unwrap();
+        refresh_skill(home, EXE, &key).unwrap();
+        let latest = template(Some(EXE));
+        for base in [".cc-switch", ".gemini/config"] {
+            assert_eq!(
+                fs::read_to_string(home.join(base).join("skills/myterminal/SKILL.md")).unwrap(),
+                latest
+            );
+        }
+        let version = || {
+            db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        let before = version();
+        refresh_skill(home, EXE, &key).unwrap();
+        assert_eq!(version(), before);
+        assert_eq!(fs::read_to_string(custom).unwrap(), "custom");
     }
 
     #[test]
