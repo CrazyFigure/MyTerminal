@@ -516,7 +516,6 @@ fn announce_file_action(
     let state = app_handle.state::<AppState>();
     commands::announce_agent_activity(
         &state,
-        &app_handle,
         &session.connection_id,
         &format!("{action}：{target}"),
     );

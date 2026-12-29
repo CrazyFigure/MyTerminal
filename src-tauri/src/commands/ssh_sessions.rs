@@ -596,6 +596,10 @@ pub(crate) fn spawn_shell_thread(
                         handled_control_event = true;
                         pending_resize = Some((cols, rows));
                     }
+                    Ok(SessionControl::AgentActivity(text)) => {
+                        handled_control_event = true;
+                        output_filter.queue_activity(&text);
+                    }
                     Ok(SessionControl::SetAgentCapture(armed)) => {
                         handled_control_event = true;
                         // 武装标志必须在 shell 线程内设置，才能保证与后续写入的命令严格有序。
@@ -711,6 +715,11 @@ pub(crate) fn spawn_shell_thread(
                 }
             }
 
+            // 只写本地输出队列，文件通知不参与命令捕获，也不触发远端按键。
+            if let Some(notices) = output_filter.take_idle_activities(&agent_pty) {
+                queue_output(&output_queue, &app_handle, &session_id, notices);
+            }
+
             // 非阻塞刷新：读侧正常时才写入，写不完的留给下轮；读侧异常时暂停写入避免放大 transport 错误。
             let mut resized_pty = false;
             let mut written_input_bytes = 0_usize;
@@ -797,6 +806,7 @@ pub(crate) fn spawn_shell_thread(
                 Ok(SessionControl::Resize { cols, rows }) => {
                     pending_resize = Some((cols, rows));
                 }
+                Ok(SessionControl::AgentActivity(text)) => output_filter.queue_activity(&text),
                 Ok(SessionControl::SetAgentCapture(armed)) => {
                     output_filter.set_capture_armed(armed);
                 }

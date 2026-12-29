@@ -273,6 +273,10 @@ pub(super) struct ShellConsumeOutput {
 
 /// 记录跨 SSH 分片的半截 OSC 标记和当前可见行状态，保证同步协议不泄漏且提示符总能从干净新行开始。
 pub(super) struct ShellOutputFilter {
+    /// 正在编辑、执行命令或使用全屏程序时，暂存文件通知直到主提示符恢复。
+    activities: std::collections::VecDeque<String>,
+    /// 远端主动关闭自动折行时，显示通知后也要保持关闭。
+    wrap_disabled: bool,
     pending: String,
     suppress_setup_echo_line: bool,
     suppress_initial_setup_echo: bool,
@@ -304,6 +308,8 @@ pub(super) struct ShellOutputFilter {
 impl Default for ShellOutputFilter {
     fn default() -> Self {
         Self {
+            activities: Default::default(),
+            wrap_disabled: false,
             pending: String::new(),
             suppress_setup_echo_line: false,
             suppress_initial_setup_echo: true,
@@ -326,6 +332,55 @@ impl Default for ShellOutputFilter {
 }
 
 impl ShellOutputFilter {
+    /// 文件名可能含有换行或终端控制字符，只允许显示单行纯文本预览。
+    pub(super) fn queue_activity(&mut self, text: &str) {
+        // 长时间运行全屏程序时只保留最近的通知，避免持续传输导致积压。
+        if self.activities.len() >= 128 {
+            self.activities.pop_front();
+        }
+        let mut chars = text.chars().map(|c| if c.is_control() { ' ' } else { c });
+        let mut preview: String = chars.by_ref().take(160).collect();
+        if chars.next().is_some() {
+            preview.push('…');
+        }
+        self.activities.push_back(format!(
+            "{AGENT_COMMAND_ACCENT_SEQUENCE}[AI]{TERMINAL_STYLE_RESET_SEQUENCE} {preview}"
+        ));
+    }
+
+    /// 保留真实提示符及光标列，不复制提示符文本，也不向 Shell 发送换行。
+    pub(super) fn take_idle_activities(
+        &mut self,
+        agent_pty: &std::sync::Mutex<crate::state::AgentPtyState>,
+    ) -> Option<String> {
+        if self.activities.is_empty()
+            || self.alternate_screen_active
+            || !self.pending.is_empty()
+            || !matches!(
+                self.visible_line_escape_state,
+                TerminalVisibleLineEscapeState::Ground
+            )
+        {
+            return None;
+        }
+        let pty = agent_pty.lock().ok()?;
+        if !pty.at_prompt || pty.user_line_dirty || pty.phase != crate::state::AgentPtyPhase::Idle {
+            return None;
+        }
+        let mut output = String::new();
+        for notice in self.activities.drain(..) {
+            // IND 在屏底先滚出一行，再保存目标位置、上移并插入空行，把提示符整体下移。
+            // 通知限在插入行内，避免窄窗口的长路径折行覆盖提示符，最后恢复光标和样式。
+            output.push_str("\x1bD\x1b7\x1b[A\x1b[L\x1b[?7l");
+            output.push_str(&notice);
+            if !self.wrap_disabled {
+                output.push_str("\x1b[?7h");
+            }
+            output.push_str("\x1b8");
+        }
+        Some(output)
+    }
+
     /// 解析普通终端输出、目录同步标记与命令边界标记；可见文本照常上屏，命令事件驱动 agent 可见执行。
     pub(super) fn consume(&mut self, content: &str) -> ShellConsumeOutput {
         self.pending.push_str(content);
@@ -359,6 +414,13 @@ impl ShellOutputFilter {
                             self.awaiting_integrated_prompt = true;
                             self.prepare_prompt_line(&mut output.visible);
                             self.restore_cursor_at_prompt_boundary(&mut output.visible);
+                            // 忙碌期积压的通知直接排在即将到达的提示符前，不改动命令输出。
+                            if !self.alternate_screen_active {
+                                for notice in self.activities.drain(..) {
+                                    output.visible.push_str(&notice);
+                                    output.visible.push_str("\r\n");
+                                }
+                            }
                         }
                         ShellSyncMarkerKind::CommandCapable => {
                             output.command_events.push(ShellCommandEvent::Capable);
@@ -572,6 +634,7 @@ impl ShellOutputFilter {
                         TerminalVisibleLineEscapeState::Ground
                     }
                     b'c' => {
+                        self.wrap_disabled = false;
                         self.visible_line_dirty = false;
                         self.visible_line_position_uncertain = false;
                         TerminalVisibleLineEscapeState::Ground
@@ -589,6 +652,13 @@ impl ShellOutputFilter {
                             .split(';')
                             .next()
                             .and_then(|value| value.parse::<u16>().ok());
+                        // DECAWM 可能与其它私有模式合并发送。
+                        if matches!(byte, b'h' | b'l')
+                            && self.visible_line_csi_parameters.strip_prefix('?')
+                                .is_some_and(|modes| modes.split(';').any(|mode| mode == "7"))
+                        {
+                            self.wrap_disabled = byte == b'l';
+                        }
                         // 光标定位可能在 LF 后重新回到已有正文行；保守标脏可多留一行，但绝不能让提示符清掉最后一行输出。
                         if !has_private_prefix
                             && ((byte == b'J' && first_parameter == Some(2))
@@ -822,6 +892,56 @@ mod shell_output_filter_tests {
 
     fn cmd_end_marker(exit_code: &str) -> String {
         format!("{CMD_END_MARKER_PREFIX}{exit_code}{CWD_SYNC_MARKER_SUFFIX}")
+    }
+
+    #[test]
+    fn file_notices_preserve_idle_prompt_and_ignore_path_controls() {
+        let mut filter = ShellOutputFilter::default();
+        let pty = Mutex::new(AgentPtyState {
+            at_prompt: true,
+            ..Default::default()
+        });
+        filter.consume("\x1b[?7");
+        filter.queue_activity("上传：a\r\n\x1b[2J");
+        filter.queue_activity("下载：b");
+        assert!(filter.take_idle_activities(&pty).is_none());
+        filter.consume("l");
+        let output = filter.take_idle_activities(&pty).unwrap();
+        assert_eq!(output.matches("\x1bD\x1b7\x1b[A\x1b[L").count(), 2);
+        assert_eq!(output.matches("\x1b8").count(), 2);
+        assert!(!output.contains("\x1b[?7h"));
+        assert!(output.contains("上传：a   [2J"));
+        assert!(output.find("上传").unwrap() < output.find("下载").unwrap());
+        assert!(filter.take_idle_activities(&pty).is_none());
+    }
+
+    #[test]
+    fn busy_file_notices_wait_for_prompt_and_stay_out_of_command_capture() {
+        let mut filter = ShellOutputFilter::default();
+        let pty = Mutex::new(AgentPtyState {
+            at_prompt: true,
+            user_line_dirty: true,
+            ..Default::default()
+        });
+        filter.queue_activity("上传：a");
+        assert!(filter.take_idle_activities(&pty).is_none());
+        pty.lock().unwrap().user_line_dirty = false;
+        filter.consume("\x1b[?1049h");
+        assert!(filter.take_idle_activities(&pty).is_none());
+        filter.consume("\x1b[?1049l");
+        filter.set_capture_armed(true);
+        filter.consume(&cmd_begin_marker());
+        let result = filter.consume(&format!(
+            "ok\r\n{}{}user@host:~$ ",
+            cmd_end_marker("0"),
+            prompt_marker("/home/user")
+        ));
+        assert!(result.visible.ends_with("上传：a\r\nuser@host:~$ "));
+        assert!(matches!(
+            &result.command_events[..],
+            [ShellCommandEvent::End { captured, .. }] if captured == "ok\r\n"
+        ));
+        assert!(filter.take_idle_activities(&pty).is_none());
     }
 
     #[test]

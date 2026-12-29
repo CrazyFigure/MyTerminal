@@ -24,6 +24,8 @@ pub const HELP: &str = r#"myterminal-cli (JSON output)
 TARGET = connection ID, unique connection name or open session ID.
 Run MyTerminal with the shared CLI / MCP bridge enabled. Use UTF-8 --file for
 quotes, variables or multiline scripts (max 96 KiB). Larger scripts: file upload.
+SFTP notices appear above the SSH prompt when idle. Check the JSON result for
+transfer status; a busy terminal may display notices later.
 Exit: 0 success, 1 local/bridge error, 2 remote failure, 3 timeout. See exitCode."#;
 
 // SSH exec 将脚本作为单个参数传递，给远程 shell 的参数长度限制预留空间。

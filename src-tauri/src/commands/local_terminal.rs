@@ -475,7 +475,7 @@ pub(super) fn spawn_local_terminal_thread(
                 }
                 // 本地终端不承载 agent 可见执行，捕获武装与注入指令直接忽略。
                 Ok(SessionControl::SetAgentCapture(_)) => {}
-                Ok(SessionControl::AgentInput(_)) => {}
+                Ok(SessionControl::AgentInput(_) | SessionControl::AgentActivity(_)) => {}
                 Ok(SessionControl::Close) => {
                     let _ = child.kill();
                     break;

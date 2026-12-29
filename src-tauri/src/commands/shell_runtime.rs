@@ -73,7 +73,6 @@ pub(super) fn queue_terminal_size(
 /// 这里补一行带浅粉色来源标记的提示，保证"AI 做了什么"始终可见。
 pub(crate) fn announce_agent_activity(
     state: &AppState,
-    app_handle: &tauri::AppHandle,
     connection_id: &str,
     text: &str,
 ) {
@@ -89,30 +88,18 @@ pub(crate) fn announce_agent_activity(
             })
             .filter_map(|runtime| {
                 let pty = runtime.agent_pty.lock().ok()?;
-                Some((pty.last_prompt_at, runtime.session.id.clone()))
+                Some((pty.last_prompt_at?, runtime.control_tx.clone()))
             })
             .max_by_key(|(last_prompt_at, _)| *last_prompt_at)
             .map(|(_, id)| id)
     };
-    let Some(terminal_session_id) = target else {
+    let Some(control_tx) = target else {
         return;
     };
 
     // 文件操作没有远端 Shell 回显，需要保留活动正文；超长内容截断，避免提示行刷满终端。
-    let preview: String = text.chars().take(160).collect();
-    let ellipsis = if text.chars().count() > 160 {
-        "…"
-    } else {
-        ""
-    };
-    queue_agent_terminal_notice(
-        state,
-        app_handle,
-        &terminal_session_id,
-        format!(
-            "\r\n{AGENT_COMMAND_ACCENT_SEQUENCE}[AI]{TERMINAL_STYLE_RESET_SEQUENCE} {preview}{ellipsis}\r\n"
-        ),
-    );
+    // 交给 SSH 线程按输入、提示符与全屏状态安排显示，避免并发写到半截控制序列里。
+    let _ = control_tx.send(SessionControl::AgentActivity(text.to_owned()));
 }
 
 /// 以整行浅粉色展示 AI 实际执行的完整包装代码；远端 PTY 的机械回显由 ShellOutputFilter 隐藏，

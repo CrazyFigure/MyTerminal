@@ -26,6 +26,8 @@ pub enum SessionControl {
     /// agent 注入的命令；与用户输入走同一条通道保证顺序，但不计入用户活跃度，
     /// 否则 agent 自己写入的命令会被误判成用户在敲字，导致下一条命令白等一个静默窗口。
     AgentInput(String),
+    /// 仅在本地提示符上方显示文件活动，禁止写入远端 PTY。
+    AgentActivity(String),
     Resize { cols: u16, rows: u16 },
     Close,
     /// 武装/取消 agent 命令捕获：true 表示下一个命令开始标记起进入捕获，false 表示放弃当前捕获。
